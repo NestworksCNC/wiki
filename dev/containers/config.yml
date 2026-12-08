@@ -8,3 +8,6 @@ db:
   pass: wikijsrocks
   db: wiki
 logLevel: info
+gemini:
+  apiKey: '$(GEMINI_API_KEY)'
+  model: '$(GEMINI_MODEL)'

@@ -1,0 +1,12 @@
+mutation PageTranslationRetry($jobId: ID!, $itemId: Int!) {
+  pageTranslation {
+    retry(jobId: $jobId, itemId: $itemId) {
+      jobId
+      responseResult {
+        succeeded
+        slug
+        message
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+query PageTranslationResults($jobId: ID!, $result: PageTranslationResult, $page: Int!) {
+  pageTranslation {
+    results(jobId: $jobId, result: $result, page: $page) {
+      id
+      path
+      result
+      message
+      retryable
+    }
+  }
+}

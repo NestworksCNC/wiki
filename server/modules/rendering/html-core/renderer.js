@@ -2,6 +2,7 @@ const _ = require('lodash')
 const cheerio = require('cheerio')
 const uslug = require('uslug')
 const pageHelper = require('../../../helpers/page')
+const { localizeLinks, addHeadingAliases } = require('../../page-translation/links')
 const URL = require('url').URL
 
 const mustacheRegExp = /(\{|&#x7b;?){2}(.+?)(\}|&#x7d;?){2}/i
@@ -34,6 +35,7 @@ module.exports = {
     let internalRefs = []
     const reservedPrefixes = /^\/[a-z]\//i
     const exactReservedPaths = /^\/[a-z]$/i
+    const localized = await localizeLinks($, this.page, this.config)
 
     const isHostSet = WIKI.config.host.length > 7 && WIKI.config.host !== 'http://'
     if (!isHostSet) {
@@ -42,6 +44,12 @@ module.exports = {
 
     $('a').each((i, elm) => {
       let href = $(elm).attr('href')
+      const translated = localized.links.get(elm)
+      if (translated) {
+        $(elm).attr('href', translated.href).addClass('is-internal-link')
+        internalRefs.push(...translated.refs)
+        return
+      }
 
       // -> Ignore empty / anchor links, e-mail addresses, and telephone numbers
       if (!href || href.length < 1 || href.indexOf('#') === 0 ||
@@ -129,19 +137,18 @@ module.exports = {
     // Detect internal link states
     // --------------------------------
 
+    internalRefs = _.uniqBy(internalRefs, ref => ref.localeCode + '/' + ref.path)
     const pastLinks = await this.page.$relatedQuery('links')
 
     if (internalRefs.length > 0) {
       // -> Find matching pages
-      const results = await WIKI.models.pages.query().column('id', 'path', 'localeCode').where(builder => {
-        internalRefs.forEach((ref, idx) => {
-          if (idx < 1) {
-            builder.where(ref)
-          } else {
-            builder.orWhere(ref)
-          }
-        })
-      })
+      const results = []
+      for (const [localeCode, refs] of Object.entries(_.groupBy(internalRefs, 'localeCode'))) {
+        for (const paths of _.chunk(refs.map(ref => ref.path), 200)) {
+          const pages = await WIKI.models.pages.query().column('path', 'localeCode').where({ localeCode }).whereIn('path', paths)
+          results.push(...pages)
+        }
+      }
 
       // -> Apply tag to internal links for found pages
       $('a.is-internal-link').each((i, elm) => {
@@ -232,6 +239,7 @@ module.exports = {
 
       headers.push(headerSlug)
     })
+    addHeadingAliases($, localized.anchors)
 
     // --------------------------------
     // Wrap non-empty root text nodes

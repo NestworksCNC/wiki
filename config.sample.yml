@@ -123,6 +123,12 @@ logFormat: default
 
 offline: false
 
+# Optional Gemini document translation. Set both values to enable translation
+# in online mode. In a private local config.yml you can enter them directly.
+gemini:
+  apiKey: '$(GEMINI_API_KEY)'
+  model: '$(GEMINI_MODEL)'
+
 # ---------------------------------------------------------------------
 # High-Availability
 # ---------------------------------------------------------------------

@@ -1,0 +1,8 @@
+query PageTranslationInitializationPreview($sourceLocale: String!, $targetLocale: String!) {
+  pageTranslation {
+    initializationPreview(sourceLocale: $sourceLocale, targetLocale: $targetLocale) {
+      retranslationCount
+      confirmation
+    }
+  }
+}
