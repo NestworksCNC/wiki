@@ -239,6 +239,26 @@ module.exports = class Page extends Model {
    * @returns {Promise} Promise of the Page Model Instance
    */
   static async createPage(opts) {
+    const page = await WIKI.models.knex.transaction(trx => WIKI.models.pages.createPageRecord(opts, trx))
+    await WIKI.models.pages.finishPageWrite({ page, created: true, skipStorage: opts.skipStorage })
+    page.updatedAt = await WIKI.models.pages.query().findById(page.id).select('updatedAt').then(r => r.updatedAt)
+    return page
+  }
+
+  static async lockPageLocales(trx, locales) {
+    // A short write lock also works on SQLite, which has no SELECT FOR UPDATE.
+    for (const code of _.uniq(locales).sort()) {
+      await trx('locales').where({ code }).update({ updatedAt: trx.ref('updatedAt') })
+    }
+  }
+
+  static async lockPageRecords(trx, ids) {
+    for (const id of _.uniq(ids.filter(Boolean)).sort((a, b) => a - b)) {
+      await trx('pages').where({ id }).update({ hash: trx.ref('hash') })
+    }
+  }
+
+  static async createPageRecord(opts, trx) {
     // -> Validate path
     if (opts.path.includes('.') || opts.path.includes(' ') || opts.path.includes('\\') || opts.path.includes('//')) {
       throw new WIKI.Error.PageIllegalPath()
@@ -263,7 +283,8 @@ module.exports = class Page extends Model {
     }
 
     // -> Check for duplicate
-    const dupCheck = await WIKI.models.pages.query().select('id').where('localeCode', opts.locale).where('path', opts.path).first()
+    await WIKI.models.pages.lockPageLocales(trx, [opts.locale])
+    const dupCheck = await WIKI.models.pages.query(trx).select('id').where('localeCode', opts.locale).where('path', opts.path).first()
     if (dupCheck) {
       throw new WIKI.Error.PageDuplicateCreate()
     }
@@ -296,11 +317,11 @@ module.exports = class Page extends Model {
     }
 
     // -> Create page
-    await WIKI.models.pages.query().insert({
+    const inserted = await WIKI.models.pages.query(trx).insert({
       authorId: opts.user.id,
       content: opts.content,
       creatorId: opts.user.id,
-      contentType: _.get(_.find(WIKI.data.editors, ['key', opts.editor]), `contentType`, 'text'),
+      contentType: opts.contentType || _.get(_.find(WIKI.data.editors, ['key', opts.editor]), 'contentType', 'text'),
       description: opts.description,
       editorKey: opts.editor,
       hash: pageHelper.generateHash({ path: opts.path, locale: opts.locale, privateNS: opts.isPrivate ? 'TODO' : '' }),
@@ -317,46 +338,12 @@ module.exports = class Page extends Model {
         css: scriptCss
       })
     })
-    const page = await WIKI.models.pages.getPageFromDb({
-      path: opts.path,
-      locale: opts.locale,
-      userId: opts.user.id,
-      isPrivate: opts.isPrivate
-    })
+    const page = await WIKI.models.pages.getPageFromDb(inserted.id, trx)
 
     // -> Save Tags
     if (opts.tags && opts.tags.length > 0) {
-      await WIKI.models.tags.associateTags({ tags: opts.tags, page })
+      await WIKI.models.tags.associateTags({ tags: opts.tags, page }, trx)
     }
-
-    // -> Render page to HTML
-    await WIKI.models.pages.renderPage(page)
-
-    // -> Rebuild page tree
-    await WIKI.models.pages.rebuildTree()
-
-    // -> Add to Search Index
-    const pageContents = await WIKI.models.pages.query().findById(page.id).select('render')
-    page.safeContent = WIKI.models.pages.cleanHTML(pageContents.render)
-    await WIKI.data.searchEngine.created(page)
-
-    // -> Add to Storage
-    if (!opts.skipStorage) {
-      await WIKI.models.storage.pageEvent({
-        event: 'created',
-        page
-      })
-    }
-
-    // -> Reconnect Links
-    await WIKI.models.pages.reconnectLinks({
-      locale: page.localeCode,
-      path: page.path,
-      mode: 'create'
-    })
-
-    // -> Get latest updatedAt
-    page.updatedAt = await WIKI.models.pages.query().findById(page.id).select('updatedAt').then(r => r.updatedAt)
 
     return page
   }
@@ -368,8 +355,29 @@ module.exports = class Page extends Model {
    * @returns {Promise} Promise of the Page Model Instance
    */
   static async updatePage(opts) {
+    const page = await WIKI.models.knex.transaction(trx => WIKI.models.pages.updatePageRecord(opts, trx))
+    const willMove = (opts.locale && opts.locale !== page.localeCode) || (opts.path && opts.path !== page.path)
+    await WIKI.models.pages.finishPageWrite({ page, willMove, skipStorage: opts.skipStorage })
+
+    if (willMove) {
+      if (!WIKI.auth.checkAccess(opts.user, ['write:pages'], { locale: opts.locale, path: opts.path })) {
+        throw new WIKI.Error.PageMoveForbidden()
+      }
+      await WIKI.models.pages.movePage({
+        id: page.id,
+        destinationLocale: opts.locale,
+        destinationPath: opts.path,
+        user: opts.user
+      })
+    }
+    page.updatedAt = await WIKI.models.pages.query().findById(page.id).select('updatedAt').then(r => r.updatedAt)
+    return page
+  }
+
+  static async updatePageRecord(opts, trx, translation = false) {
     // -> Fetch original page
-    const ogPage = await WIKI.models.pages.query().findById(opts.id)
+    await WIKI.models.pages.lockPageRecords(trx, [opts.id])
+    const ogPage = await WIKI.models.pages.query(trx).findById(opts.id)
     if (!ogPage) {
       throw new Error('Invalid Page Id')
     }
@@ -393,7 +401,7 @@ module.exports = class Page extends Model {
       isPublished: ogPage.isPublished === true || ogPage.isPublished === 1,
       action: opts.action ? opts.action : 'updated',
       versionDate: ogPage.updatedAt
-    })
+    }, trx)
 
     // -> Format Extra Properties
     if (!_.isPlainObject(ogPage.extra)) {
@@ -402,7 +410,7 @@ module.exports = class Page extends Model {
 
     // -> Format CSS Scripts
     let scriptCss = _.get(ogPage, 'extra.css', '')
-    if (WIKI.auth.checkAccess(opts.user, ['write:styles'], {
+    if (!translation && WIKI.auth.checkAccess(opts.user, ['write:styles'], {
       locale: opts.locale,
       path: opts.path
     })) {
@@ -415,7 +423,7 @@ module.exports = class Page extends Model {
 
     // -> Format JS Scripts
     let scriptJs = _.get(ogPage, 'extra.js', '')
-    if (WIKI.auth.checkAccess(opts.user, ['write:scripts'], {
+    if (!translation && WIKI.auth.checkAccess(opts.user, ['write:scripts'], {
       locale: opts.locale,
       path: opts.path
     })) {
@@ -423,7 +431,14 @@ module.exports = class Page extends Model {
     }
 
     // -> Update page
-    await WIKI.models.pages.query().patch({
+    const format = translation ? {
+      editorKey: opts.editor,
+      contentType: opts.contentType,
+      path: opts.path,
+      hash: pageHelper.generateHash({ path: opts.path, locale: ogPage.localeCode, privateNS: '' })
+    } : {}
+    await WIKI.models.pages.query(trx).patch({
+      ...format,
       authorId: opts.user.id,
       content: opts.content,
       description: opts.description,
@@ -437,55 +452,89 @@ module.exports = class Page extends Model {
         css: scriptCss
       })
     }).where('id', ogPage.id)
-    let page = await WIKI.models.pages.getPageFromDb(ogPage.id)
+    const page = await WIKI.models.pages.getPageFromDb(ogPage.id, trx)
 
     // -> Save Tags
-    await WIKI.models.tags.associateTags({ tags: opts.tags, page })
-
-    // -> Render page to HTML
-    await WIKI.models.pages.renderPage(page)
-    WIKI.events.outbound.emit('deletePageFromCache', page.hash)
-
-    // -> Update Search Index
-    const pageContents = await WIKI.models.pages.query().findById(page.id).select('render')
-    page.safeContent = WIKI.models.pages.cleanHTML(pageContents.render)
-    await WIKI.data.searchEngine.updated(page)
-
-    // -> Update on Storage
-    if (!opts.skipStorage) {
-      await WIKI.models.storage.pageEvent({
-        event: 'updated',
-        page
-      })
-    }
-
-    // -> Perform move?
-    if ((opts.locale && opts.locale !== page.localeCode) || (opts.path && opts.path !== page.path)) {
-      // -> Check target path access
-      if (!WIKI.auth.checkAccess(opts.user, ['write:pages'], {
-        locale: opts.locale,
-        path: opts.path
-      })) {
-        throw new WIKI.Error.PageMoveForbidden()
-      }
-
-      await WIKI.models.pages.movePage({
-        id: page.id,
-        destinationLocale: opts.locale,
-        destinationPath: opts.path,
-        user: opts.user
-      })
-    } else {
-      // -> Update title of page tree entry
-      await WIKI.models.knex.table('pageTree').where({
-        pageId: page.id
-      }).update('title', page.title)
-    }
-
-    // -> Get latest updatedAt
-    page.updatedAt = await WIKI.models.pages.query().findById(page.id).select('updatedAt').then(r => r.updatedAt)
-
+    await WIKI.models.tags.associateTags({ tags: opts.tags, page }, trx)
     return page
+  }
+
+  // Database changes must be committed before the separate renderer can read them.
+  static async finishPageWrite({ page, created, previous, translation, willMove, skipStorage }, run = (_, effect) => effect()) {
+    const event = created ? 'created' : 'updated'
+    const moved = previous && previous.path !== page.path
+    const relocated = previous && (moved || previous.contentType !== page.contentType)
+    const oldLocation = { ...page, ...previous }
+
+    await run(1, () => WIKI.models.pages.renderPage(page))
+    await run(2, async () => {
+      if (!created) {
+        WIKI.events.outbound.emit('deletePageFromCache', page.hash)
+      }
+      if (moved) {
+        await WIKI.models.pages.deletePageFromCache(previous.hash)
+        WIKI.events.outbound.emit('deletePageFromCache', previous.hash)
+      }
+    })
+    if (created || moved) {
+      await run(3, () => WIKI.models.pages.rebuildTree())
+    }
+    await run(4, async () => {
+      const pageContents = await WIKI.models.pages.query().findById(page.id).select('render')
+      page.safeContent = WIKI.models.pages.cleanHTML(pageContents.render)
+      const search = WIKI.data.searchEngine
+      if (!translation) {
+        await search[event](page)
+        return
+      }
+      const remove = async record => {
+        try {
+          await search.deleted(record)
+        } catch (err) {
+          if (err.statusCode !== 404 && _.get(err, 'meta.statusCode') !== 404) {
+            throw err
+          }
+        }
+      }
+      const isPublished = page.isPublished === true || page.isPublished === 1
+      const wasPublished = previous && (previous.isPublished === true || previous.isPublished === 1)
+      if (!isPublished) {
+        await remove(oldLocation)
+        return
+      }
+      if (moved || !wasPublished) {
+        if (moved) {
+          await remove(oldLocation)
+        }
+        // Some engines insert on create. Replace any entry made before an interrupted checkpoint.
+        await remove(page)
+        await search.created(page)
+      } else {
+        await search.updated(page)
+      }
+    })
+    if (!skipStorage) {
+      await run(5, () => WIKI.models.storage.pageEvent({ event, page }))
+      if (relocated) {
+        await run(6, () => WIKI.models.storage.pageEvent({ event: 'deleted', page: oldLocation, ignoreMissing: true }))
+      }
+    }
+    await run(7, async () => {
+      if (moved) {
+        await WIKI.models.pages.reconnectLinks({
+          sourceLocale: previous.localeCode,
+          sourcePath: previous.path,
+          locale: page.localeCode,
+          path: page.path,
+          mode: 'move'
+        })
+      }
+      if (created || moved) {
+        await WIKI.models.pages.reconnectLinks({ locale: page.localeCode, path: page.path, mode: 'create' })
+      } else if (!willMove) {
+        await WIKI.models.knex('pageTree').where({ pageId: page.id }).update('title', page.title)
+      }
+    })
   }
 
   /**
@@ -662,15 +711,25 @@ module.exports = class Page extends Model {
    * @param {Object} opts Page Properties
    * @returns {Promise} Promise with no value
    */
-  static async movePage(opts) {
+  static async movePageRecord(opts, trx) {
+    await WIKI.models.pages.lockPageLocales(trx, [opts.destinationLocale])
     let page
     if (_.has(opts, 'id')) {
-      page = await WIKI.models.pages.query().findById(opts.id)
+      await WIKI.models.pages.lockPageRecords(trx, [opts.id])
+      page = await WIKI.models.pages.query(trx).findById(opts.id)
     } else {
-      page = await WIKI.models.pages.query().findOne({
+      const source = await WIKI.models.pages.query(trx).findOne({
         path: opts.path,
         localeCode: opts.locale
       })
+      if (source) {
+        await WIKI.models.pages.lockPageRecords(trx, [source.id])
+        page = await WIKI.models.pages.query(trx).findOne({
+          id: source.id,
+          path: opts.path,
+          localeCode: opts.locale
+        })
+      }
     }
     if (!page) {
       throw new WIKI.Error.PageNotFound()
@@ -707,7 +766,7 @@ module.exports = class Page extends Model {
     }
 
     // -> Check for existing page at destination path
-    const destPage = await WIKI.models.pages.query().findOne({
+    const destPage = await WIKI.models.pages.query(trx).findOne({
       path: opts.destinationPath,
       localeCode: opts.destinationLocale
     })
@@ -720,18 +779,23 @@ module.exports = class Page extends Model {
       ...page,
       action: 'moved',
       versionDate: page.updatedAt
-    })
+    }, trx)
 
     const destinationHash = pageHelper.generateHash({ path: opts.destinationPath, locale: opts.destinationLocale, privateNS: opts.isPrivate ? 'TODO' : '' })
 
     // -> Move page
     const destinationTitle = (page.title === _.last(page.path.split('/')) ? _.last(opts.destinationPath.split('/')) : page.title)
-    await WIKI.models.pages.query().patch({
+    await WIKI.models.pages.query(trx).patch({
       path: opts.destinationPath,
       localeCode: opts.destinationLocale,
       title: destinationTitle,
       hash: destinationHash
     }).findById(page.id)
+    return { page, destinationHash, destinationTitle }
+  }
+
+  static async movePage(opts) {
+    const { page, destinationHash, destinationTitle } = await WIKI.models.knex.transaction(trx => WIKI.models.pages.movePageRecord(opts, trx))
     await WIKI.models.pages.deletePageFromCache(page.hash)
     WIKI.events.outbound.emit('deletePageFromCache', page.hash)
 
@@ -974,10 +1038,10 @@ module.exports = class Page extends Model {
    * @param {Object} opts Page Properties
    * @returns {Promise} Promise of the Page Model Instance
    */
-  static async getPageFromDb(opts) {
+  static async getPageFromDb(opts, trx) {
     const queryModeID = _.isNumber(opts)
     try {
-      return WIKI.models.pages.query()
+      return WIKI.models.pages.query(trx)
         .column([
           'pages.id',
           'pages.path',

@@ -1,0 +1,93 @@
+extend type Query {
+  pageTranslation: PageTranslationQuery @auth(requires: ["manage:system"])
+}
+
+extend type Mutation {
+  pageTranslation: PageTranslationMutation @auth(requires: ["manage:system"])
+}
+
+type PageTranslationQuery {
+  available: Boolean!
+  jobs: [PageTranslationJob!]!
+  job(id: ID!): PageTranslationJob
+  results(jobId: ID!, result: PageTranslationResult, page: Int = 0): [PageTranslationResultItem!]!
+  initializationPreview(sourceLocale: String!, targetLocale: String!): PageTranslationInitializationPreview!
+}
+
+type PageTranslationMutation {
+  start(mode: PageTranslationMode!, sourceLocale: String!, targetLocale: String!, confirmation: String): PageTranslationStartResult!
+  retry(jobId: ID!, itemId: Int!): PageTranslationStartResult!
+}
+
+type PageTranslationInitializationPreview {
+  retranslationCount: Int!
+  confirmation: String!
+}
+
+enum PageTranslationMode {
+  INITIALIZE
+  INCREMENTAL
+  RETRY
+}
+
+enum PageTranslationStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  COMPLETED_WITH_ISSUES
+  FAILED
+}
+
+enum PageTranslationResult {
+  CREATED
+  RETRANSLATED
+  UPDATED
+  SKIPPED
+  NEEDS_INIT
+  CONFLICT
+  FAILED
+}
+
+type PageTranslationStartResult {
+  responseResult: ResponseStatus!
+  jobId: ID
+}
+
+type PageTranslationJob {
+  id: ID!
+  mode: PageTranslationMode!
+  sourceLocale: String!
+  targetLocale: String!
+  status: PageTranslationStatus!
+  createdAt: Date!
+  finishedAt: Date
+  prepared: Boolean!
+  linksPrepared: Boolean!
+  message: String
+  total: Int!
+  processed: Int!
+  created: Int!
+  retranslated: Int!
+  updated: Int!
+  skipped: Int!
+  needsInitialization: Int!
+  conflicts: Int!
+  failed: Int!
+  issueCount: Int!
+  issues(page: Int = 0): [PageTranslationIssue!]!
+}
+
+type PageTranslationIssue {
+  id: Int!
+  path: String!
+  result: String!
+  message: String!
+}
+
+type PageTranslationResultItem {
+  id: Int!
+  path: String!
+  result: PageTranslationResult!
+  message: String
+  retryable: Boolean!
+}

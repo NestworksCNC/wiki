@@ -13,6 +13,7 @@
           v-btn.animated.fadeInDown.ml-3(color='success', depressed, @click='save', large, :loading='loading')
             v-icon(left) mdi-check
             span {{$t('common:actions.apply')}}
+        admin-page-translation.mt-3(:locales='installedLocales', :default-locale='selectedLocale')
         v-form.pt-3
           v-layout(row wrap)
             v-flex(xl6 lg5 xs12)
@@ -145,8 +146,10 @@ import _ from 'lodash'
 import localesQuery from 'gql/admin/locale/locale-query-list.gql'
 import localesDownloadMutation from 'gql/admin/locale/locale-mutation-download.gql'
 import localesSaveMutation from 'gql/admin/locale/locale-mutation-save.gql'
+import AdminPageTranslation from './admin-page-translation.vue'
 
 export default {
+  components: { AdminPageTranslation },
   data() {
     return {
       loading: false,
