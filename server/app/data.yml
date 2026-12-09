@@ -133,6 +133,11 @@ jobs:
     schedule: P1D
     offlineSkip: true
     repeat: true
+  translatePages:
+    onInit: false
+    schedule: PT2S
+    offlineSkip: true
+    repeat: true
   rebuildTree:
     onInit: true
     offlineSkip: false

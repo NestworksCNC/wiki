@@ -1,0 +1,27 @@
+query PageTranslationJobs {
+  pageTranslation {
+    available
+    jobs {
+      id
+      mode
+      sourceLocale
+      targetLocale
+      status
+      createdAt
+      finishedAt
+      prepared
+      linksPrepared
+      message
+      total
+      processed
+      created
+      retranslated
+      updated
+      skipped
+      needsInitialization
+      conflicts
+      failed
+      issueCount
+    }
+  }
+}

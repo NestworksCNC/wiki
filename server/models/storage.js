@@ -177,10 +177,19 @@ module.exports = class Storage extends Model {
     }
   }
 
-  static async pageEvent({ event, page }) {
+  static async pageEvent({ event, page, ignoreMissing = false }) {
     try {
       for (let target of this.targets) {
-        await target.fn[event](page)
+        try {
+          await target.fn[event](page)
+        } catch (err) {
+          const missing = err.statusCode === 404 || ['ENOENT', 'BlobNotFound', 'NoSuchKey'].includes(err.code) ||
+            (target.key === 'sftp' && err.code === 2) ||
+            (target.key === 'git' && /pathspec .* did not match any files/i.test(err.message))
+          if (!ignoreMissing || event !== 'deleted' || !missing) {
+            throw err
+          }
+        }
       }
     } catch (err) {
       WIKI.logger.warn(err)

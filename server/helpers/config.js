@@ -19,7 +19,7 @@ module.exports = {
     return _.replace(
       cfg,
       /\$\(([A-Z0-9_]+)(?::(.+))?\)/g,
-      (fm, m, d) => { return process.env[m] || d }
+      (fm, m, d) => process.env[m] || d || ''
     )
   },
 

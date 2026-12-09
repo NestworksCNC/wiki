@@ -1,0 +1,12 @@
+mutation PageTranslationStart($mode: PageTranslationMode!, $sourceLocale: String!, $targetLocale: String!, $confirmation: String) {
+  pageTranslation {
+    start(mode: $mode, sourceLocale: $sourceLocale, targetLocale: $targetLocale, confirmation: $confirmation) {
+      jobId
+      responseResult {
+        succeeded
+        slug
+        message
+      }
+    }
+  }
+}
