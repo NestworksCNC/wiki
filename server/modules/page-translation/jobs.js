@@ -351,13 +351,14 @@ function getIssues(id, page) {
   return getResults(id, page)
 }
 
-function leased(db, job) {
-  return db('pageTranslationJobs').where({ id: job.id, leaseOwner: job.leaseOwner }).whereIn('status', workerStatuses)
+function leased(db, job, { currentStatusOnly = false } = {}) {
+  const statuses = currentStatusOnly ? [job.status] : workerStatuses
+  return db('pageTranslationJobs').where({ id: job.id, leaseOwner: job.leaseOwner }).whereIn('status', statuses)
 }
 
-async function withLease(job, callback) {
+async function withLease(job, callback, options) {
   return WIKI.models.knex.transaction(async trx => {
-    if (!await leased(trx, job).update({ leaseUntil: Date.now() + leaseDuration })) {
+    if (!await leased(trx, job, options).update({ leaseUntil: Date.now() + leaseDuration })) {
       throw new LeaseLost()
     }
     return callback(trx)
@@ -674,7 +675,7 @@ async function prepareLinks(job) {
       await trx('pageTranslationItems').insert(items.slice(index, index + 100))
     }
     await leased(trx, job).update({ linksPrepared: true })
-  })
+  }, { currentStatusOnly: true })
 }
 
 async function refreshLinks(job, item) {
@@ -739,9 +740,12 @@ async function runNext({ translate } = {}) {
       await conclude(job, stopping ? 'STOPPED' : 'FAILED', 'The requesting administrator no longer has access.')
       return
     }
+    // Select the next item only while this worker still owns the lease and no control request has changed the status.
+    const queue = db('pageTranslationItems').where({ jobId: job.id }).whereNot('state', 'DONE')
+      .whereExists(leased(db, job, { currentStatusOnly: true }).select('id'))
     if (!stopping && job.mode !== 'ROLLBACK' && isTranslationTargetDisabled(job.targetLocale)) {
       // After an upgrade, finish publishing an already committed page before releasing the job.
-      item = await db('pageTranslationItems').where({ jobId: job.id, kind: 'PAGE', state: 'FINALIZING' }).orderBy('id').first()
+      item = await queue.clone().where({ kind: 'PAGE', state: 'FINALIZING' }).orderBy('id').first()
       if (item) {
         await finishPage(job, item)
       } else {
@@ -753,9 +757,8 @@ async function runNext({ translate } = {}) {
       await withLease(job, async trx => {
         await preparePages(job, trx)
         await leased(trx, job).update({ prepared: true })
-      })
+      }, { currentStatusOnly: true })
     }
-    const queue = db('pageTranslationItems').where({ jobId: job.id }).whereNot('state', 'DONE')
     const pageQueue = queue.clone().where({ kind: 'PAGE' })
     // Publish any previously committed writes, including after a worker restart.
     if (stopping) pageQueue.where({ state: 'FINALIZING' })

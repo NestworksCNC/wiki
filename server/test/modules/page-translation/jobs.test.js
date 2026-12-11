@@ -178,6 +178,30 @@ test('pauses at the current page and resumes the same job without retranslating 
   await expect(control('TERMINATE')).rejects.toThrow()
 })
 
+test.each([['PAUSE', 'PAUSED'], ['TERMINATE', 'STOPPED']])(
+  '%s during the worker authorization check leaves unstarted pages untouched',
+  async (action, status) => {
+    await create('zh', 'first', '第一篇')
+    const target = await create(targetLocale, 'first', 'Original')
+    const { id } = await initialize()
+    const queryUsers = users.query.bind(users)
+    jest.spyOn(users, 'query').mockImplementationOnce(() => ({
+      findById: userId => ({
+        async withGraphFetched(expression) {
+          await jobs.control({ jobId: id, action })
+          return queryUsers().findById(userId).withGraphFetched(expression)
+        }
+      })
+    }))
+
+    await jobs.runNext({ translate: translator })
+    await jobs.runNext({ translate: translator })
+    expect(await jobs.getJob(id)).toMatchObject({ status, total: 1, processed: 0 })
+    expect(await pages.query().findById(target.id)).toMatchObject({ content: 'Original' })
+    expect(translator).not.toHaveBeenCalled()
+  }
+)
+
 test.each(['PAUSED', 'RUNNING'])('terminates a %s job and keeps its completed pages and rollback history', async state => {
   await create('zh', 'first', '第一篇')
   const target = await create(targetLocale, 'first', 'Original')
