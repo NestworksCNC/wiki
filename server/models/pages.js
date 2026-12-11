@@ -374,7 +374,7 @@ module.exports = class Page extends Model {
     return page
   }
 
-  static async updatePageRecord(opts, trx, translation = false) {
+  static async updatePageRecord(opts, trx, translation = false, captureVersion) {
     // -> Fetch original page
     await WIKI.models.pages.lockPageRecords(trx, [opts.id])
     const ogPage = await WIKI.models.pages.query(trx).findById(opts.id)
@@ -396,12 +396,16 @@ module.exports = class Page extends Model {
     }
 
     // -> Create version snapshot
-    await WIKI.models.pageHistory.addVersion({
+    const version = await WIKI.models.pageHistory.addVersion({
       ...ogPage,
       isPublished: ogPage.isPublished === true || ogPage.isPublished === 1,
       action: opts.action ? opts.action : 'updated',
       versionDate: ogPage.updatedAt
     }, trx)
+
+    if (captureVersion) {
+      captureVersion(version.id)
+    }
 
     // -> Format Extra Properties
     if (!_.isPlainObject(ogPage.extra)) {

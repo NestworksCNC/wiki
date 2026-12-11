@@ -136,7 +136,7 @@ jobs:
   translatePages:
     onInit: false
     schedule: PT2S
-    offlineSkip: true
+    offlineSkip: false
     repeat: true
   rebuildTree:
     onInit: true

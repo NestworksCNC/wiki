@@ -1,0 +1,13 @@
+query PageTranslationRollbackPreview($jobId: ID!) {
+  pageTranslation {
+    rollbackPreview(jobId: $jobId) {
+      confirmation
+      items {
+        path
+        reason
+        originalTitle
+        versionDate
+      }
+    }
+  }
+}

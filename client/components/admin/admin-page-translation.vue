@@ -78,6 +78,7 @@
           dense
           hide-details
         )
+        v-btn.mt-1(v-if='moreJobs', small, text, :loading='loadingOlder', @click='loadOlder') {{ label('olderJobs') }}
         .mt-2(data-cy='translation-progress', aria-live='polite')
           .d-flex.flex-wrap.align-center
             strong.mr-2 {{ jobName(job) }}
@@ -89,9 +90,18 @@
           )
           .body-2.mt-2(v-if='active(job) && job.prepared && job.processed === job.total') {{ label('refreshLinks') }}
           .error--text.mt-2(v-if='job.message') {{ job.message }}
+        admin-page-translation-rollback(
+          v-if='job.mode === "INITIALIZE" && !active(job)'
+          :key='job.id'
+          :job-id='job.id'
+          :name='jobName(job)'
+          :busy='pairInProgress(job.sourceLocale, job.targetLocale)'
+          :label='label'
+          @started='refresh'
+        )
         .d-flex.flex-wrap.mt-2(v-if='job.prepared', role='group', :aria-label='label("resultFilter")')
           v-btn.mr-1.mb-1(
-            v-for='(counter, result) in counters'
+            v-for='(counter, result) in visibleCounters'
             :key='result'
             small
             :text='resultFilter !== result'
@@ -125,10 +135,10 @@
               tbody
                 tr(v-for='item in currentResults.rows', :key='item.id')
                   td {{ item.path }}
-                  td {{ label(counters[item.result]) }}
+                  td {{ label(visibleCounters[item.result]) }}
                   td
                     .d-flex.flex-wrap.align-center
-                      span {{ item.result === 'NEEDS_INIT' ? label('initializationNeeded') : item.message }}
+                      span {{ itemMessage(item) }}
                       v-btn.ml-2(
                         v-if='item.retryable'
                         color='primary'
@@ -150,6 +160,7 @@
 </template>
 
 <script>
+import AdminPageTranslationRollback from './admin-page-translation-rollback.vue'
 import jobsQuery from 'gql/admin/locale/page-translation-query-jobs.gql'
 import resultsQuery from 'gql/admin/locale/page-translation-query-results.gql'
 import previewQuery from 'gql/admin/locale/page-translation-query-preview.gql'
@@ -157,6 +168,33 @@ import startMutation from 'gql/admin/locale/page-translation-mutation-start.gql'
 import retryMutation from 'gql/admin/locale/page-translation-mutation-retry.gql'
 
 const english = {
+  rollback: 'Roll back full retranslations',
+  ROLLBACK: 'Retranslation rollback',
+  restored: 'Restored',
+  olderJobs: 'Load older tasks',
+  originalTitle: 'Original title',
+  originalVersion: 'Original version',
+  previewAgain: 'Refresh preview',
+  rollbackCounts: 'Ready to restore {{ready}} · New pages to keep {{kept}} · Skipped {{skipped}}',
+  confirmRollback: 'Restore {{count}} pages',
+  rollbackChanged: 'The pages have changed. Refresh the preview before confirming.',
+  rollbackPreviewError: 'Could not load the rollback preview.',
+  rollbackSubmitError: 'Could not confirm the rollback. Check the task list before trying again.',
+  rollback_READY: 'Ready to restore',
+  rollback_CREATED: 'New page from this task, kept',
+  rollback_CHANGED: 'Edited after translation',
+  rollback_ALREADY_RESTORED: 'Already restored',
+  rollback_BINDING_CHANGED: 'Translation ownership or sync state changed',
+  rollback_OTHER_TASK: 'Another task wrote to this page',
+  rollback_MOVED_OR_MISSING: 'Page moved, removed or its identity changed',
+  rollback_HISTORY_MISSING: 'Original revision unavailable',
+  rollback_HISTORY_AMBIGUOUS: 'Multiple revisions since the task started',
+  rollback_HISTORY_MISMATCH: 'The revision does not match the overwritten page',
+  rollback_INCOMPLETE: 'The original write did not finish normally',
+  rollback_TAGS_MISSING: 'Original page tags cannot be verified',
+  rollback_EDITED_AFTER_RESTORE: 'The page changed after restoration. Remaining publishing steps were skipped.',
+  rollback_RESTORED_EFFECTS_FAILED: 'Original saved. Publishing the restored page failed.',
+  rollback_ROLLBACK_FAILED: 'Could not complete this rollback step.',
   title: 'Document translation',
   source: 'Source language',
   target: 'Target language',
@@ -202,6 +240,33 @@ const english = {
   failed: 'Failed'
 }
 const chinese = {
+  rollback: '回退本次全文重译',
+  ROLLBACK: '全文重译回退',
+  restored: '已恢复',
+  olderJobs: '加载更早任务',
+  originalTitle: '原稿标题',
+  originalVersion: '原稿版本时间',
+  previewAgain: '重新预览',
+  rollbackCounts: '可恢复 {{ready}} 篇 · 保留新建 {{kept}} 篇 · 跳过 {{skipped}} 篇',
+  confirmRollback: '确认恢复 {{count}} 篇',
+  rollbackChanged: '页面状态已变化，请重新预览并确认。',
+  rollbackPreviewError: '无法读取回退预览。',
+  rollbackSubmitError: '未能确认回退结果，请先查看任务列表。',
+  rollback_READY: '可恢复',
+  rollback_CREATED: '本次新建，保留页面',
+  rollback_CHANGED: '翻译后有编辑，已跳过',
+  rollback_ALREADY_RESTORED: '此前已恢复',
+  rollback_BINDING_CHANGED: '翻译关联已变化或有写入待完成',
+  rollback_OTHER_TASK: '其他任务也写入过此页',
+  rollback_MOVED_OR_MISSING: '页面已移动、删除或身份已变化',
+  rollback_HISTORY_MISSING: '找不到原稿历史版本',
+  rollback_HISTORY_AMBIGUOUS: '任务开始后存在多个历史版本，无法唯一确认原稿',
+  rollback_HISTORY_MISMATCH: '历史版本与被覆盖的页面记录不符',
+  rollback_INCOMPLETE: '原任务的页面写入未正常完成',
+  rollback_TAGS_MISSING: '无法核实原稿标签',
+  rollback_EDITED_AFTER_RESTORE: '原稿写回后页面又有编辑，已停止后续刷新。',
+  rollback_RESTORED_EFFECTS_FAILED: '原稿已写回，刷新页面或发布到存储时失败',
+  rollback_ROLLBACK_FAILED: '本页的回退步骤未完成',
   title: '文档翻译',
   source: '源语言',
   target: '目标语言',
@@ -248,6 +313,7 @@ const chinese = {
 }
 
 export default {
+  components: { AdminPageTranslationRollback },
   props: {
     locales: { type: Array, required: true },
     defaultLocale: { type: String, required: true }
@@ -258,6 +324,9 @@ export default {
       targetLocale: null,
       jobs: [],
       selectedId: null,
+      moreJobs: false,
+      historyExpanded: false,
+      loadingOlder: false,
       configured: null,
       resultFilter: null,
       resultPage: 1,
@@ -278,6 +347,9 @@ export default {
     }
   },
   computed: {
+    visibleCounters() {
+      return this.job.mode === 'ROLLBACK' ? { RESTORED: 'restored', SKIPPED: 'skipped', CONFLICT: 'conflicts', FAILED: 'failed' } : this.counters
+    },
     job() {
       return this.jobs.find(job => job.id === this.selectedId)
     },
@@ -301,7 +373,7 @@ export default {
       return this.active(this.job) ? 0 : 100
     },
     resultCount() {
-      return this.job ? this.job[this.resultFilter ? this.counters[this.resultFilter] : 'issueCount'] : 0
+      return this.job ? this.job[this.resultFilter ? this.visibleCounters[this.resultFilter] : 'issueCount'] : 0
     },
     resultPageKey() {
       return this.job ? [this.job.id, this.resultFilter, this.resultPage].join('/') : ''
@@ -375,6 +447,30 @@ export default {
         this.targetLocale = this.targetLanguages.length ? this.targetLanguages[0].code : null
       }
     },
+    itemMessage(item) {
+      if (item.result === 'NEEDS_INIT') return this.label('initializationNeeded')
+      if (this.job.mode === 'ROLLBACK' && item.message && /^[A-Z_]+$/.test(item.message)) {
+        return this.label('rollback_' + item.message)
+      }
+      return item.message
+    },
+    async loadOlder() {
+      if (this.loadingOlder || !this.moreJobs) return
+      this.loadingOlder = true
+      this.historyExpanded = true
+      const beforeId = this.jobs[this.jobs.length - 1].id
+      try {
+        const { data } = await this.$apollo.query({ query: jobsQuery, variables: { beforeId }, fetchPolicy: 'no-cache' })
+        const older = data.pageTranslation.jobs
+        const ids = new Set(this.jobs.map(job => job.id))
+        this.jobs = this.jobs.concat(older.filter(job => !ids.has(job.id)))
+        this.moreJobs = older.length === 12
+      } catch (err) {
+        this.error = this.label('unavailable')
+      } finally {
+        this.loadingOlder = false
+      }
+    },
     async refresh(preferredId) {
       if (this.translationRefreshing && !preferredId) {
         return
@@ -387,7 +483,14 @@ export default {
           return
         }
         this.configured = data.pageTranslation.available
-        this.jobs = data.pageTranslation.jobs
+        const recent = data.pageTranslation.jobs
+        if (this.historyExpanded) {
+          const ids = new Set(recent.map(job => job.id))
+          this.jobs = recent.concat(this.jobs.filter(job => !this.active(job) && !ids.has(job.id)))
+        } else {
+          this.jobs = recent
+          this.moreJobs = recent.filter(job => !this.active(job)).length === 12
+        }
         const selected = this.jobs.find(job => job.id === (preferredId || this.selectedId))
         if (selected) {
           this.selectedId = selected.id

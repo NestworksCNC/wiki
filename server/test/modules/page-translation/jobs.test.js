@@ -87,6 +87,7 @@ beforeEach(async () => {
   await require('../../../db/migrations-sqlite/2.2.17').up(db)
   await require('../../../db/migrations-sqlite/2.4.13').up(db)
   await translationSchema.up(db)
+  await require('../../../db/migrations-sqlite/2.5.130').up(db)
   const date = new Date().toISOString()
   await db('locales').insert(['zh', 'en'].map(code => ({ code, name: code, nativeName: code, createdAt: date, updatedAt: date })))
   await db('editors').insert([{ key: 'markdown', config: '{}' }, { key: 'code', config: '{}' }])
@@ -461,4 +462,122 @@ test('a new incremental job retries a failed link refresh without translating ag
   expect(await finish(next.id)).toMatchObject({ status: 'COMPLETED', skipped: 1 })
   expect(pages.renderPage).toHaveBeenCalledWith(expect.objectContaining({ id: target.id }))
   expect(translator).not.toHaveBeenCalled()
+})
+
+test('previews and rolls back a legacy initialization, keeping new pages and later edits', async () => {
+  const original = await create('en', 'guide', '<p>Old manual</p>', {
+    title: 'Original guide', description: 'Original summary', editor: 'code', tags: ['original'], user: manual
+  })
+  const edited = await create('en', 'edited', 'Previous English')
+  await create('zh', 'guide', '第一版', { tags: ['source'] })
+  await create('zh', 'edited', '第二篇')
+  await create('zh', 'new', '新增')
+  const { id } = await initialize()
+  await finish(id)
+  await edit(edited, 'Human revision')
+  // Simulate rows written by the released version, before the additive migration.
+  await db('pageTranslationItems').where({ jobId: id }).update({ previousVersionId: null })
+  const plan = await jobs.previewRollback(id)
+  expect(plan.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'guide', reason: 'READY', originalTitle: 'Original guide' }),
+    expect.objectContaining({ path: 'edited', reason: 'CHANGED' }),
+    expect.objectContaining({ path: 'new', reason: 'CREATED' })
+  ]))
+  expect((await pages.query().findById(original.id)).content).toBe('EN 第一版')
+  await expect(jobs.startRollback({ jobId: id, userId: user.id, confirmation: 'wrong' })).rejects.toThrow(/preview/i)
+  WIKI.config.offline = true
+  const undo = await jobs.startRollback({ jobId: id, userId: user.id, confirmation: plan.confirmation })
+  pages.renderPage.mockRejectedValueOnce(new Error('restart'))
+  expect(await finish(undo.id)).toMatchObject({ mode: 'ROLLBACK', restored: 1, skipped: 2, failed: 0 })
+  const restored = await pages.getPageFromDb(original.id)
+  expect(restored).toMatchObject({ title: 'Original guide', description: 'Original summary', content: '<p>Old manual</p>', editorKey: 'code', contentType: 'html', authorId: manual.id })
+  expect(restored.tags.map(tag => tag.tag)).toEqual(['original'])
+  expect(await db('pageHistory').where({ pageId: original.id }).orderBy('id').pluck('content')).toEqual(['<p>Old manual</p>', 'EN 第一版'])
+  expect((await pages.query().findById(edited.id)).content).toBe('Human revision')
+  expect((await pages.query().findOne({ localeCode: 'en', path: 'new' })).content).toBe('EN 新增')
+  expect((await jobs.previewRollback(id)).items).toContainEqual(expect.objectContaining({ path: 'guide', reason: 'ALREADY_RESTORED' }))
+  WIKI.config.offline = false
+  expect(await finish((await jobs.start({ ...request, mode: 'INCREMENTAL' })).id)).toMatchObject({ needsInitialization: 1 })
+})
+
+test('rollback rechecks approval at submission and under the page lock before restoring', async () => {
+  const first = await create('en', 'first', 'Old first')
+  const second = await create('en', 'second', 'Old second')
+  await create('zh', 'first', '原文一')
+  await create('zh', 'second', '原文二')
+  const { id } = await initialize()
+  await expect(jobs.previewRollback(id)).rejects.toThrow()
+  await finish(id)
+  const before = await jobs.previewRollback(id)
+  await edit(first, 'Edited after preview')
+  await expect(jobs.startRollback({ jobId: id, userId: user.id, confirmation: before.confirmation })).rejects.toThrow(/preview/i)
+  const approved = await jobs.previewRollback(id)
+  const undo = await jobs.startRollback({ jobId: id, userId: user.id, confirmation: approved.confirmation })
+  await edit(second, 'Edited after confirmation')
+  expect(await finish(undo.id)).toMatchObject({ restored: 0, skipped: 2 })
+  expect(await jobs.getResults(undo.id, 0, 'SKIPPED')).toContainEqual(expect.objectContaining({ path: 'second', message: 'CHANGED' }))
+  expect((await pages.query().findById(second.id)).content).toBe('Edited after confirmation')
+})
+
+test('rollback skips missing or ambiguous legacy snapshots and later writes with identical text', async () => {
+  const targets = []
+  for (const path of ['purged', 'ambiguous', 'resaved']) {
+    targets.push(await create('en', path, 'Old English'))
+    await create('zh', path, '新')
+  }
+  const { id } = await initialize()
+  await finish(id)
+  const versions = await db('pageTranslationItems').where({ jobId: id, kind: 'PAGE' }).pluck('previousVersionId')
+  expect(versions.every(Number.isInteger)).toBe(true)
+  await db('pageTranslationItems').where({ jobId: id }).update({ previousVersionId: null })
+  await db('pageHistory').where({ pageId: targets[0].id }).delete()
+  const snapshot = await db('pageHistory').where({ pageId: targets[1].id }).first()
+  delete snapshot.id
+  await db('pageHistory').insert(snapshot)
+  const resaved = await pages.getPageFromDb(targets[2].id)
+  await pages.updatePage({ id: resaved.id, locale: 'en', path: resaved.path, title: resaved.title, description: resaved.description, content: resaved.content, tags: [], isPublished: true, user })
+  const plan = await jobs.previewRollback(id)
+  expect(plan.items.map(row => row.reason)).toEqual(['HISTORY_MISSING', 'HISTORY_AMBIGUOUS', 'HISTORY_AMBIGUOUS'])
+  await expect(jobs.startRollback({ jobId: id, userId: user.id, confirmation: plan.confirmation })).rejects.toThrow()
+})
+
+test('older task pages include initialization jobs outside the twelve most recent results', async () => {
+  const id = (await initialize()).id
+  await finish(id)
+  const original = await db('pageTranslationJobs').where({ id }).first()
+  await db('pageTranslationJobs').insert(Array.from({ length: 13 }, (_, n) => ({
+    ...original,
+    id: 'newer-' + n,
+    claimKey: 'finished-' + n,
+    mode: 'INCREMENTAL',
+    finishedAt: '2099-01-01T00:00:00.000Z'
+  })))
+  const newest = await jobs.listJobs()
+  expect(newest).toHaveLength(12)
+  expect(newest.some(job => job.id === id)).toBe(false)
+  const older = await jobs.listJobs(newest[11].id)
+  expect(older).toHaveLength(2)
+  expect(older[1]).toMatchObject({ id, mode: 'INITIALIZE' })
+  expect(await jobs.listJobs(older[1].id)).toEqual([])
+})
+
+test('rollback protects a subsequent synchronization even if it produced the same translated text', async () => {
+  const source = await create('zh', 'guide', '原文')
+  const target = await create('en', 'guide', 'Manual')
+  const { id } = await initialize()
+  await finish(id)
+  await edit(source, '原文修改')
+  const next = await jobs.start({ ...request, mode: 'INCREMENTAL' })
+  await finish(next.id, async segments => segments.map(s => ({ id: s.id, text: 'EN 原文' })))
+  expect((await jobs.previewRollback(id)).items).toContainEqual(expect.objectContaining({ path: 'guide', reason: 'OTHER_TASK' }))
+  expect((await pages.getPageFromDb(target.id)).content).toBe('EN 原文')
+})
+
+test('rollback skips a snapshot with a missing original author instead of hiding the restored page', async () => {
+  const target = await create('en', 'guide', 'Manual')
+  await create('zh', 'guide', '新')
+  const { id } = await initialize()
+  await finish(id)
+  await db('pageHistory').where({ pageId: target.id }).update({ authorId: null })
+  expect((await jobs.previewRollback(id)).items).toContainEqual(expect.objectContaining({ path: 'guide', reason: 'HISTORY_MISMATCH' }))
 })

@@ -11,6 +11,7 @@ describe('Document translation in the language admin', () => {
     })
 
     let job
+    let rollbackSubmitted = false
     function mock(operation) {
       switch (operation.operationName) {
         case 'PageTranslationJobs':
@@ -18,6 +19,21 @@ describe('Document translation in the language admin', () => {
         case 'PageTranslationInitializationPreview':
           expect(operation.variables).to.deep.equal({ sourceLocale: 'zh', targetLocale: 'en' })
           return { data: { pageTranslation: { initializationPreview: { retranslationCount: 3, confirmation: 'preview-token' } } } }
+        case 'PageTranslationRollbackPreview':
+          expect(operation.variables.jobId).to.equal('translation-task')
+          return { data: { pageTranslation: { rollbackPreview: {
+            confirmation: 'rollback-token',
+            items: [
+              { path: 'guide', reason: 'READY', originalTitle: 'English manual', versionDate: '2025-03-04T00:00:00Z' },
+              { path: 'after-edit', reason: 'CHANGED', originalTitle: null, versionDate: null },
+              { path: 'brand-new', reason: 'CREATED', originalTitle: null, versionDate: null }
+            ]
+          } } } }
+        case 'PageTranslationRollback':
+          expect(operation.variables).to.deep.equal({ jobId: 'translation-task', confirmation: 'rollback-token' })
+          rollbackSubmitted = true
+          job = { ...job, id: 'rollback-task', mode: 'ROLLBACK', total: 3, processed: 3, created: 0, retranslated: 0, restored: 1, skipped: 2 }
+          return { data: { pageTranslation: { rollback: { jobId: job.id, responseResult: { succeeded: true, slug: 'ok', message: null } } } } }
         case 'PageTranslationStart':
           expect(operation.variables).to.deep.equal({ mode: 'INITIALIZE', sourceLocale: 'zh', targetLocale: 'en', confirmation: 'preview-token' })
           job = {
@@ -35,6 +51,7 @@ describe('Document translation in the language admin', () => {
             processed: 1,
             created: 1,
             retranslated: 0,
+            restored: 0,
             updated: 0,
             skipped: 0,
             needsInitialization: 0,
@@ -100,5 +117,17 @@ describe('Document translation in the language admin', () => {
     visitLanguageAdmin()
     cy.get('[data-cy=translation-progress]').should('contain', '3 / 5')
     cy.get('[data-cy=translation-incremental]').should('be.disabled')
+    cy.then(() => {
+      job = { ...job, status: 'COMPLETED', finishedAt: '2026-01-05T10:05:00Z', processed: 5 }
+    })
+    cy.get('[data-cy=rollback-preview]').click()
+    cy.get('[data-cy=rollback-confirm]').should('be.enabled')
+    cy.contains('English manual').should('be.visible')
+    cy.contains('after-edit').should('be.visible')
+    cy.contains('brand-new').should('be.visible')
+    cy.then(() => expect(rollbackSubmitted).to.equal(false))
+    cy.get('[data-cy=rollback-confirm]').click()
+    cy.get('[data-cy=translation-result-RESTORED]').should('contain', '1')
+    cy.then(() => expect(rollbackSubmitted).to.equal(true))
   })
 })

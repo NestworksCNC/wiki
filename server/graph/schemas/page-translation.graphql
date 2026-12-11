@@ -8,15 +8,29 @@ extend type Mutation {
 
 type PageTranslationQuery {
   available: Boolean!
-  jobs: [PageTranslationJob!]!
+  jobs(beforeId: ID): [PageTranslationJob!]!
   job(id: ID!): PageTranslationJob
   results(jobId: ID!, result: PageTranslationResult, page: Int = 0): [PageTranslationResultItem!]!
+  rollbackPreview(jobId: ID!): PageTranslationRollbackPreview!
   initializationPreview(sourceLocale: String!, targetLocale: String!): PageTranslationInitializationPreview!
 }
 
 type PageTranslationMutation {
   start(mode: PageTranslationMode!, sourceLocale: String!, targetLocale: String!, confirmation: String): PageTranslationStartResult!
+  rollback(jobId: ID!, confirmation: String!): PageTranslationStartResult!
   retry(jobId: ID!, itemId: Int!): PageTranslationStartResult!
+}
+
+type PageTranslationRollbackPreview {
+  confirmation: String!
+  items: [PageTranslationRollbackPage!]!
+}
+
+type PageTranslationRollbackPage {
+  path: String!
+  reason: String!
+  originalTitle: String
+  versionDate: Date
 }
 
 type PageTranslationInitializationPreview {
@@ -28,6 +42,7 @@ enum PageTranslationMode {
   INITIALIZE
   INCREMENTAL
   RETRY
+  ROLLBACK
 }
 
 enum PageTranslationStatus {
@@ -41,6 +56,7 @@ enum PageTranslationStatus {
 enum PageTranslationResult {
   CREATED
   RETRANSLATED
+  RESTORED
   UPDATED
   SKIPPED
   NEEDS_INIT
@@ -68,6 +84,7 @@ type PageTranslationJob {
   processed: Int!
   created: Int!
   retranslated: Int!
+  restored: Int!
   updated: Int!
   skipped: Int!
   needsInitialization: Int!

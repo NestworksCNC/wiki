@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto')
 const { contentTypes, digest, translatePage, TranslationSegmentMismatch } = require('./content')
 const gemini = require('./gemini')
+const rollback = require('./rollback')
 const { isVisible, published, fingerprint, headingAnchors } = require('./page-state')
 
 /* global WIKI */
@@ -10,6 +11,7 @@ const issueResults = ['CONFLICT', 'FAILED', 'NEEDS_INIT']
 const results = {
   CREATED: 'created',
   RETRANSLATED: 'retranslated',
+  RESTORED: 'restored',
   UPDATED: 'updated',
   SKIPPED: 'skipped',
   NEEDS_INIT: 'needsInitialization',
@@ -156,6 +158,39 @@ async function start({ mode, sourceLocale, targetLocale, userId, confirmation })
   }
 }
 
+async function startRollback({ jobId, confirmation, userId }) {
+  const db = WIKI.models.knex
+  return db.transaction(async trx => {
+    const plan = await rollback.preview(jobId, trx)
+    if (plan.confirmation !== confirmation || !plan.items.some(row => row.reason === 'READY')) {
+      const err = new Error('Review a new rollback preview before confirming.')
+      err.name = 'RollbackPreviewRequired'
+      throw err
+    }
+    const job = { ...createJob('ROLLBACK', plan.job, userId), rollbackOf: jobId }
+    const activeJob = await trx('pageTranslationJobs').where({ claimKey: job.claimKey }).first()
+    if (activeJob) {
+      throw new TranslationModeInProgress()
+    }
+    await trx('pageTranslationJobs').insert(job)
+    const items = plan.items.map(row => ({
+      jobId: job.id,
+      pageId: row.pageId,
+      targetPageId: row.targetPageId,
+      path: row.path,
+      kind: 'PAGE',
+      state: row.proof ? 'PENDING' : 'DONE',
+      result: row.proof ? null : 'SKIPPED',
+      message: row.proof ? null : row.reason,
+      rollbackProof: row.proof || null
+    }))
+    for (let index = 0; index < items.length; index += 100) {
+      await trx('pageTranslationItems').insert(items.slice(index, index + 100))
+    }
+    return job
+  })
+}
+
 async function retry({ jobId, itemId, userId }) {
   const db = WIKI.models.knex
   const failed = await db('pageTranslationItems').where({ jobId, id: itemId, kind: 'PAGE', state: 'DONE', result: 'FAILED' }).first()
@@ -163,6 +198,9 @@ async function retry({ jobId, itemId, userId }) {
     throw new Error('Select a failed page from this task.')
   }
   const original = await db('pageTranslationJobs').where({ id: jobId }).first()
+  if (original.mode === 'ROLLBACK') {
+    throw new Error('This page belongs to a rollback task.')
+  }
   await validateRequest(original)
   const job = createJob('RETRY', original, userId)
   const item = { jobId: job.id, pageId: failed.pageId, path: failed.path, kind: 'PAGE', state: 'PENDING' }
@@ -214,7 +252,7 @@ async function withProgress(jobs) {
     .count({ count: '*' })
     .groupBy('jobId', 'state', 'result', 'kind')
   return jobs.map(job => {
-    const progress = { total: 0, processed: 0, created: 0, retranslated: 0, updated: 0, skipped: 0, needsInitialization: 0, conflicts: 0, failed: 0, issueCount: 0 }
+    const progress = { total: 0, processed: 0, created: 0, retranslated: 0, restored: 0, updated: 0, skipped: 0, needsInitialization: 0, conflicts: 0, failed: 0, issueCount: 0 }
     for (const row of counts.filter(count => count.jobId === job.id)) {
       const count = Number(row.count)
       if (row.kind === 'PAGE') {
@@ -232,13 +270,24 @@ async function withProgress(jobs) {
   })
 }
 
-async function listJobs() {
+async function listJobs(beforeId) {
   const db = WIKI.models.knex
-  const [running, recent] = await Promise.all([
+  const recent = db('pageTranslationJobs').whereNotIn('status', active)
+    .orderBy('finishedAt', 'desc').orderBy('id', 'desc').limit(12)
+  if (beforeId) {
+    const cursor = await db('pageTranslationJobs').where({ id: beforeId }).first('finishedAt')
+    if (!cursor || !cursor.finishedAt) {
+      return []
+    }
+    recent.where(builder => builder.where('finishedAt', '<', cursor.finishedAt)
+      .orWhere(sub => sub.where({ finishedAt: cursor.finishedAt }).where('id', '<', beforeId)))
+    return withProgress(await recent)
+  }
+  const [running, finished] = await Promise.all([
     db('pageTranslationJobs').whereIn('status', active).orderBy('createdAt', 'desc'),
-    db('pageTranslationJobs').whereNotIn('status', active).orderBy('finishedAt', 'desc').limit(12)
+    recent
   ])
-  return withProgress(running.concat(recent))
+  return withProgress(running.concat(finished))
 }
 
 async function getJob(id) {
@@ -247,14 +296,16 @@ async function getJob(id) {
 }
 
 function getResults(id, page = 0, result) {
-  const query = WIKI.models.knex('pageTranslationItems').where({ jobId: id, state: 'DONE' })
+  const query = WIKI.models.knex('pageTranslationItems as item')
+    .join('pageTranslationJobs as job', 'job.id', 'item.jobId')
+    .where({ 'item.jobId': id, 'item.state': 'DONE' })
   if (result) {
     query.where({ kind: 'PAGE', result })
   } else {
     query.whereIn('result', issueResults)
   }
   return query
-    .select('id', 'path', 'kind', 'result', 'message').orderBy('id')
+    .select('item.id', 'item.path', 'item.kind', 'item.result', 'item.message', 'job.mode').orderBy('item.id')
     .offset(Math.min(Math.max(0, page), 1000000) * resultPageSize).limit(resultPageSize)
 }
 
@@ -402,7 +453,8 @@ async function writePage(job, item, user, snapshot, translation, visible) {
       content: translation.fields.content,
       action: moving ? 'moved' : 'updated'
     }
-    const saved = target ? await pages.updatePageRecord(opts, trx, true) : await pages.createPageRecord(opts, trx)
+    let previousVersionId = null
+    const saved = target ? await pages.updatePageRecord(opts, trx, true, id => { previousVersionId = id }) : await pages.createPageRecord(opts, trx)
     const assignment = {
       sourcePageId: item.pageId,
       sourceLocale: job.sourceLocale,
@@ -426,6 +478,7 @@ async function writePage(job, item, user, snapshot, translation, visible) {
       writeResult: binding ? 'UPDATED' : (target ? 'RETRANSLATED' : 'CREATED'),
       targetPageId: saved.id,
       targetFingerprint: assignment.targetFingerprint,
+      previousVersionId,
       previousPath: target && target.path,
       previousHash: target && target.hash,
       previousContentType: target && target.contentType,
@@ -487,7 +540,7 @@ async function finishPage(job, item) {
     await trx('pageTranslationItems').where({ id: item.id }).update({
       state: 'DONE',
       result: conflict ? 'CONFLICT' : item.writeResult,
-      message: conflict ? pageConflict : null
+      message: conflict ? (job.mode === 'ROLLBACK' ? 'EDITED_AFTER_RESTORE' : pageConflict) : null
     })
   })
 }
@@ -557,13 +610,13 @@ async function translateItem(job, item, user, translate) {
 async function prepareLinks(job) {
   return withLease(job, async trx => {
     const changed = await trx('pageTranslationItems').where({ jobId: job.id, kind: 'PAGE' })
-      .whereIn('writeResult', ['CREATED', 'RETRANSLATED', 'UPDATED']).select('path', 'previousPath')
+      .whereIn('writeResult', ['CREATED', 'RETRANSLATED', 'UPDATED', 'RESTORED']).select('path', 'previousPath')
     const paths = Array.from(new Set(changed.flatMap(item => [item.path, item.previousPath]).filter(Boolean)))
     const lastLinkAttempts = trx('pageTranslationItems as item')
       .join('pageTranslationJobs as job', 'job.id', 'item.jobId')
       .where({ 'job.sourceLocale': job.sourceLocale, 'job.targetLocale': job.targetLocale, 'item.kind': 'LINKS' })
       .groupBy('item.pageId').max('item.id')
-    const failedRefreshes = job.mode === 'RETRY' ? [] : await trx('pageTranslationItems as item')
+    const failedRefreshes = ['RETRY', 'ROLLBACK'].includes(job.mode) ? [] : await trx('pageTranslationItems as item')
       .join('pages', 'pages.id', 'item.pageId')
       .whereIn('item.id', lastLinkAttempts).where('item.result', 'FAILED')
       .select('pages.id', 'pages.path')
@@ -607,12 +660,15 @@ function conclude(job, status, message = null) {
 }
 
 async function runNext({ translate } = {}) {
-  if (!available()) {
-    return
-  }
+  const online = available()
   const db = WIKI.models.knex
   const now = Date.now()
   const ready = () => db('pageTranslationJobs').whereIn('status', active).where('leaseUntil', '<=', now)
+    .modify(query => {
+      if (!online) {
+        query.where({ mode: 'ROLLBACK' })
+      }
+    })
   const job = await ready().orderBy('createdAt').orderBy('id').first()
   if (!job) {
     return
@@ -645,11 +701,15 @@ async function runNext({ translate } = {}) {
     const queue = db('pageTranslationItems').where({ jobId: job.id }).whereNot('state', 'DONE')
     item = await queue.clone().where({ kind: 'PAGE' }).orderBy('id').first()
     if (item) {
-      const request = translate || (segments => gemini.translate(segments, {
-        ...gemini.configuration(), source: job.sourceLocale, target: job.targetLocale
-      }))
       if (item.state !== 'FINALIZING') {
-        item = await translateItem(job, item, user, request)
+        if (job.mode === 'ROLLBACK') {
+          item = await withLease(job, trx => rollback.restore(trx, job, item, user))
+        } else {
+          const request = translate || (segments => gemini.translate(segments, {
+            ...gemini.configuration(), source: job.sourceLocale, target: job.targetLocale
+          }))
+          item = await translateItem(job, item, user, request)
+        }
       }
       if (item) {
         await finishPage(job, item)
@@ -676,7 +736,10 @@ async function runNext({ translate } = {}) {
     } else if ((item.state === 'FINALIZING' || item.kind === 'LINKS') && item.attempts < 2) {
       await withLease(job, trx => trx('pageTranslationItems').where({ id: item.id }).increment('attempts', 1))
     } else {
-      await completeItem(job, item, 'FAILED', 'The server could not save or render this page. Run incremental sync again.')
+      const message = job.mode === 'ROLLBACK' ?
+        (item.writeResult === 'RESTORED' ? 'RESTORED_EFFECTS_FAILED' : 'ROLLBACK_FAILED') :
+        'The server could not save or render this page. Run incremental sync again.'
+      await completeItem(job, item, 'FAILED', message)
     }
   } finally {
     clearInterval(renew)
@@ -684,4 +747,4 @@ async function runNext({ translate } = {}) {
   }
 }
 
-module.exports = { available, previewInitialization, start, retry, listJobs, getJob, getIssues, getResults, runNext }
+module.exports = { available, previewInitialization, previewRollback: rollback.preview, startRollback, start, retry, listJobs, getJob, getIssues, getResults, runNext }

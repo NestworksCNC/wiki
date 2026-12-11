@@ -10,7 +10,8 @@ module.exports = {
   },
   PageTranslationQuery: {
     available: () => jobs.available(),
-    jobs: () => jobs.listJobs(),
+    jobs: (obj, { beforeId }) => jobs.listJobs(beforeId),
+    rollbackPreview: (obj, { jobId }) => jobs.previewRollback(jobId),
     job: (obj, { id }) => jobs.getJob(id),
     results: (obj, { jobId, result, page }) => jobs.getResults(jobId, page, result),
     initializationPreview: (obj, args) => jobs.previewInitialization(args)
@@ -19,6 +20,14 @@ module.exports = {
     async start(obj, args, { req }) {
       try {
         const job = await jobs.start({ ...args, userId: req.user.id })
+        return { responseResult: graphHelper.generateSuccess(), jobId: job.id }
+      } catch (err) {
+        return graphHelper.generateError(err)
+      }
+    },
+    async rollback(obj, args, { req }) {
+      try {
+        const job = await jobs.startRollback({ ...args, userId: req.user.id })
         return { responseResult: graphHelper.generateSuccess(), jobId: job.id }
       } catch (err) {
         return graphHelper.generateError(err)
@@ -37,6 +46,6 @@ module.exports = {
     issues: ({ id }, { page }) => jobs.getIssues(id, page)
   },
   PageTranslationResultItem: {
-    retryable: ({ kind, result }) => kind === 'PAGE' && result === 'FAILED'
+    retryable: ({ kind, result, mode }) => kind === 'PAGE' && result === 'FAILED' && mode !== 'ROLLBACK'
   }
 }
