@@ -1,15 +1,21 @@
 const { randomUUID } = require('crypto')
 const { contentTypes, digest, translatePage, TranslationSegmentMismatch } = require('./content')
 const gemini = require('./gemini')
+const rollback = require('./rollback')
+const { isTranslationTargetDisabled } = require('./target-language')
 const { isVisible, published, fingerprint, headingAnchors } = require('./page-state')
 
 /* global WIKI */
 
-const active = ['QUEUED', 'RUNNING']
+const runnable = ['QUEUED', 'RUNNING']
+const draining = ['PAUSING', 'STOPPING']
+const workerStatuses = [...runnable, ...draining]
+const unfinished = [...workerStatuses, 'PAUSED']
 const issueResults = ['CONFLICT', 'FAILED', 'NEEDS_INIT']
 const results = {
   CREATED: 'created',
   RETRANSLATED: 'retranslated',
+  RESTORED: 'restored',
   UPDATED: 'updated',
   SKIPPED: 'skipped',
   NEEDS_INIT: 'needsInitialization',
@@ -18,6 +24,7 @@ const results = {
 }
 const leaseDuration = 90000
 const resultPageSize = 25
+const targetDisabledMessage = 'English and Chinese are disabled as translation target languages.'
 const pageConflict = 'The target page changed or another page occupies its path.'
 const storageRequiringNamespaces = new Set(['azure', 'digitalocean', 's3', 's3generic', 'sftp'])
 
@@ -52,6 +59,9 @@ function storageMessage() {
 }
 
 async function validateRequest({ sourceLocale, targetLocale }) {
+  if (isTranslationTargetDisabled(targetLocale)) {
+    throw new Error(targetDisabledMessage)
+  }
   if (!available()) {
     throw new Error('Set gemini.apiKey and gemini.model in config.yml and enable online mode.')
   }
@@ -156,6 +166,39 @@ async function start({ mode, sourceLocale, targetLocale, userId, confirmation })
   }
 }
 
+async function startRollback({ jobId, confirmation, userId }) {
+  const db = WIKI.models.knex
+  return db.transaction(async trx => {
+    const plan = await rollback.preview(jobId, trx)
+    if (plan.confirmation !== confirmation || !plan.items.some(row => row.reason === 'READY')) {
+      const err = new Error('Review a new rollback preview before confirming.')
+      err.name = 'RollbackPreviewRequired'
+      throw err
+    }
+    const job = { ...createJob('ROLLBACK', plan.job, userId), rollbackOf: jobId }
+    const activeJob = await trx('pageTranslationJobs').where({ claimKey: job.claimKey }).first()
+    if (activeJob) {
+      throw new TranslationModeInProgress()
+    }
+    await trx('pageTranslationJobs').insert(job)
+    const items = plan.items.map(row => ({
+      jobId: job.id,
+      pageId: row.pageId,
+      targetPageId: row.targetPageId,
+      path: row.path,
+      kind: 'PAGE',
+      state: row.proof ? 'PENDING' : 'DONE',
+      result: row.proof ? null : 'SKIPPED',
+      message: row.proof ? null : row.reason,
+      rollbackProof: row.proof || null
+    }))
+    for (let index = 0; index < items.length; index += 100) {
+      await trx('pageTranslationItems').insert(items.slice(index, index + 100))
+    }
+    return job
+  })
+}
+
 async function retry({ jobId, itemId, userId }) {
   const db = WIKI.models.knex
   const failed = await db('pageTranslationItems').where({ jobId, id: itemId, kind: 'PAGE', state: 'DONE', result: 'FAILED' }).first()
@@ -163,6 +206,9 @@ async function retry({ jobId, itemId, userId }) {
     throw new Error('Select a failed page from this task.')
   }
   const original = await db('pageTranslationJobs').where({ id: jobId }).first()
+  if (original.mode === 'ROLLBACK') {
+    throw new Error('This page belongs to a rollback task.')
+  }
   await validateRequest(original)
   const job = createJob('RETRY', original, userId)
   const item = { jobId: job.id, pageId: failed.pageId, path: failed.path, kind: 'PAGE', state: 'PENDING' }
@@ -214,7 +260,7 @@ async function withProgress(jobs) {
     .count({ count: '*' })
     .groupBy('jobId', 'state', 'result', 'kind')
   return jobs.map(job => {
-    const progress = { total: 0, processed: 0, created: 0, retranslated: 0, updated: 0, skipped: 0, needsInitialization: 0, conflicts: 0, failed: 0, issueCount: 0 }
+    const progress = { total: 0, processed: 0, created: 0, retranslated: 0, restored: 0, updated: 0, skipped: 0, needsInitialization: 0, conflicts: 0, failed: 0, issueCount: 0 }
     for (const row of counts.filter(count => count.jobId === job.id)) {
       const count = Number(row.count)
       if (row.kind === 'PAGE') {
@@ -232,13 +278,24 @@ async function withProgress(jobs) {
   })
 }
 
-async function listJobs() {
+async function listJobs(beforeId) {
   const db = WIKI.models.knex
-  const [running, recent] = await Promise.all([
-    db('pageTranslationJobs').whereIn('status', active).orderBy('createdAt', 'desc'),
-    db('pageTranslationJobs').whereNotIn('status', active).orderBy('finishedAt', 'desc').limit(12)
+  const recent = db('pageTranslationJobs').whereNotIn('status', unfinished)
+    .orderBy('finishedAt', 'desc').orderBy('id', 'desc').limit(12)
+  if (beforeId) {
+    const cursor = await db('pageTranslationJobs').where({ id: beforeId }).first('finishedAt')
+    if (!cursor || !cursor.finishedAt) {
+      return []
+    }
+    recent.where(builder => builder.where('finishedAt', '<', cursor.finishedAt)
+      .orWhere(sub => sub.where({ finishedAt: cursor.finishedAt }).where('id', '<', beforeId)))
+    return withProgress(await recent)
+  }
+  const [running, finished] = await Promise.all([
+    db('pageTranslationJobs').whereIn('status', unfinished).orderBy('createdAt', 'desc'),
+    recent
   ])
-  return withProgress(running.concat(recent))
+  return withProgress(running.concat(finished))
 }
 
 async function getJob(id) {
@@ -246,15 +303,47 @@ async function getJob(id) {
   return job ? (await withProgress([job]))[0] : null
 }
 
+async function control({ jobId, action }) {
+  const db = WIKI.models.knex
+  const job = db('pageTranslationJobs').where({ id: jobId })
+  let changed
+  let accepted
+  switch (action) {
+    case 'PAUSE':
+      // Keep a live worker's lease until it finishes the page it already claimed.
+      changed = await job.clone().whereIn('status', runnable).update({
+        status: db.raw('CASE WHEN ?? IS NULL THEN ? ELSE ? END', ['leaseOwner', 'PAUSED', 'PAUSING'])
+      })
+      accepted = ['PAUSING', 'PAUSED']
+      break
+    case 'RESUME':
+      changed = await job.clone().where({ status: 'PAUSED' }).update({ status: 'QUEUED' })
+      accepted = runnable
+      break
+    case 'TERMINATE':
+      changed = await job.clone().whereIn('status', [...runnable, 'PAUSING', 'PAUSED']).update({ status: 'STOPPING' })
+      accepted = ['STOPPING', 'STOPPED']
+      break
+    default:
+      throw new Error('Unknown translation task action.')
+  }
+  if (!changed && !await job.whereIn('status', accepted).first('id')) {
+    throw new Error('The translation task is no longer in a state that allows this action.')
+  }
+  return { id: jobId }
+}
+
 function getResults(id, page = 0, result) {
-  const query = WIKI.models.knex('pageTranslationItems').where({ jobId: id, state: 'DONE' })
+  const query = WIKI.models.knex('pageTranslationItems as item')
+    .join('pageTranslationJobs as job', 'job.id', 'item.jobId')
+    .where({ 'item.jobId': id, 'item.state': 'DONE' })
   if (result) {
     query.where({ kind: 'PAGE', result })
   } else {
     query.whereIn('result', issueResults)
   }
   return query
-    .select('id', 'path', 'kind', 'result', 'message').orderBy('id')
+    .select('item.id', 'item.path', 'item.kind', 'item.result', 'item.message', 'job.mode', 'job.targetLocale').orderBy('item.id')
     .offset(Math.min(Math.max(0, page), 1000000) * resultPageSize).limit(resultPageSize)
 }
 
@@ -262,13 +351,14 @@ function getIssues(id, page) {
   return getResults(id, page)
 }
 
-function leased(db, job) {
-  return db('pageTranslationJobs').where({ id: job.id, leaseOwner: job.leaseOwner }).whereIn('status', active)
+function leased(db, job, { currentStatusOnly = false } = {}) {
+  const statuses = currentStatusOnly ? [job.status] : workerStatuses
+  return db('pageTranslationJobs').where({ id: job.id, leaseOwner: job.leaseOwner }).whereIn('status', statuses)
 }
 
-async function withLease(job, callback) {
+async function withLease(job, callback, options) {
   return WIKI.models.knex.transaction(async trx => {
-    if (!await leased(trx, job).update({ leaseUntil: Date.now() + leaseDuration })) {
+    if (!await leased(trx, job, options).update({ leaseUntil: Date.now() + leaseDuration })) {
       throw new LeaseLost()
     }
     return callback(trx)
@@ -402,7 +492,8 @@ async function writePage(job, item, user, snapshot, translation, visible) {
       content: translation.fields.content,
       action: moving ? 'moved' : 'updated'
     }
-    const saved = target ? await pages.updatePageRecord(opts, trx, true) : await pages.createPageRecord(opts, trx)
+    let previousVersionId = null
+    const saved = target ? await pages.updatePageRecord(opts, trx, true, id => { previousVersionId = id }) : await pages.createPageRecord(opts, trx)
     const assignment = {
       sourcePageId: item.pageId,
       sourceLocale: job.sourceLocale,
@@ -426,6 +517,7 @@ async function writePage(job, item, user, snapshot, translation, visible) {
       writeResult: binding ? 'UPDATED' : (target ? 'RETRANSLATED' : 'CREATED'),
       targetPageId: saved.id,
       targetFingerprint: assignment.targetFingerprint,
+      previousVersionId,
       previousPath: target && target.path,
       previousHash: target && target.hash,
       previousContentType: target && target.contentType,
@@ -487,7 +579,7 @@ async function finishPage(job, item) {
     await trx('pageTranslationItems').where({ id: item.id }).update({
       state: 'DONE',
       result: conflict ? 'CONFLICT' : item.writeResult,
-      message: conflict ? pageConflict : null
+      message: conflict ? (job.mode === 'ROLLBACK' ? 'EDITED_AFTER_RESTORE' : pageConflict) : null
     })
   })
 }
@@ -557,13 +649,13 @@ async function translateItem(job, item, user, translate) {
 async function prepareLinks(job) {
   return withLease(job, async trx => {
     const changed = await trx('pageTranslationItems').where({ jobId: job.id, kind: 'PAGE' })
-      .whereIn('writeResult', ['CREATED', 'RETRANSLATED', 'UPDATED']).select('path', 'previousPath')
+      .whereIn('writeResult', ['CREATED', 'RETRANSLATED', 'UPDATED', 'RESTORED']).select('path', 'previousPath')
     const paths = Array.from(new Set(changed.flatMap(item => [item.path, item.previousPath]).filter(Boolean)))
     const lastLinkAttempts = trx('pageTranslationItems as item')
       .join('pageTranslationJobs as job', 'job.id', 'item.jobId')
       .where({ 'job.sourceLocale': job.sourceLocale, 'job.targetLocale': job.targetLocale, 'item.kind': 'LINKS' })
       .groupBy('item.pageId').max('item.id')
-    const failedRefreshes = job.mode === 'RETRY' ? [] : await trx('pageTranslationItems as item')
+    const failedRefreshes = job.status === 'STOPPING' || ['RETRY', 'ROLLBACK'].includes(job.mode) ? [] : await trx('pageTranslationItems as item')
       .join('pages', 'pages.id', 'item.pageId')
       .whereIn('item.id', lastLinkAttempts).where('item.result', 'FAILED')
       .select('pages.id', 'pages.path')
@@ -583,7 +675,7 @@ async function prepareLinks(job) {
       await trx('pageTranslationItems').insert(items.slice(index, index + 100))
     }
     await leased(trx, job).update({ linksPrepared: true })
-  })
+  }, { currentStatusOnly: true })
 }
 
 async function refreshLinks(job, item) {
@@ -596,7 +688,7 @@ async function refreshLinks(job, item) {
 }
 
 function conclude(job, status, message = null) {
-  return withLease(job, trx => leased(trx, job).update({
+  return withLease(job, trx => leased(trx, job).where({ status: job.status }).update({
     status,
     message,
     claimKey: job.id,
@@ -607,18 +699,30 @@ function conclude(job, status, message = null) {
 }
 
 async function runNext({ translate } = {}) {
-  if (!available()) {
-    return
-  }
+  const online = available()
   const db = WIKI.models.knex
   const now = Date.now()
-  const ready = () => db('pageTranslationJobs').whereIn('status', active).where('leaseUntil', '<=', now)
-  const job = await ready().orderBy('createdAt').orderBy('id').first()
+  const ready = () => db('pageTranslationJobs').whereIn('status', workerStatuses).where('leaseUntil', '<=', now)
+    .modify(query => {
+      if (!online) {
+        query.where(group => group.where({ mode: 'ROLLBACK' }).orWhereIn('status', draining))
+      }
+    })
+  const job = await ready().orderByRaw('CASE WHEN ?? IN (?, ?) THEN 0 ELSE 1 END', ['status', ...draining])
+    .orderBy('createdAt').orderBy('id').first()
   if (!job) {
     return
   }
+  const claim = ready().where({ id: job.id, status: job.status })
+  if (job.status === 'PAUSING') {
+    // The previous worker exited before it could acknowledge the pause.
+    await claim.update({ status: 'PAUSED', leaseOwner: null, leaseUntil: 0 })
+    return
+  }
+  const stopping = job.status === 'STOPPING'
+  job.status = stopping ? 'STOPPING' : 'RUNNING'
   job.leaseOwner = randomUUID()
-  if (!await ready().where({ id: job.id }).update({ leaseOwner: job.leaseOwner, leaseUntil: now + leaseDuration, status: 'RUNNING' })) {
+  if (!await claim.update({ leaseOwner: job.leaseOwner, leaseUntil: now + leaseDuration, status: job.status })) {
     return
   }
   const renew = setInterval(() => {
@@ -628,28 +732,47 @@ async function runNext({ translate } = {}) {
   try {
     const storageError = storageMessage()
     if (storageError) {
-      await conclude(job, 'FAILED', storageError)
+      await conclude(job, stopping ? 'STOPPED' : 'FAILED', storageError)
       return
     }
     const user = await WIKI.models.users.query().findById(job.userId).withGraphFetched('groups')
     if (!user || !user.isActive || !WIKI.auth.checkAccess(user, ['manage:system'])) {
-      await conclude(job, 'FAILED', 'The requesting administrator no longer has access.')
+      await conclude(job, stopping ? 'STOPPED' : 'FAILED', 'The requesting administrator no longer has access.')
       return
     }
-    if (!job.prepared) {
+    // Select the next item only while this worker still owns the lease and no control request has changed the status.
+    const queue = db('pageTranslationItems').where({ jobId: job.id }).whereNot('state', 'DONE')
+      .whereExists(leased(db, job, { currentStatusOnly: true }).select('id'))
+    if (!stopping && job.mode !== 'ROLLBACK' && isTranslationTargetDisabled(job.targetLocale)) {
+      // After an upgrade, finish publishing an already committed page before releasing the job.
+      item = await queue.clone().where({ kind: 'PAGE', state: 'FINALIZING' }).orderBy('id').first()
+      if (item) {
+        await finishPage(job, item)
+      } else {
+        await conclude(job, 'FAILED', targetDisabledMessage)
+      }
+      return
+    }
+    if (!stopping && !job.prepared) {
       await withLease(job, async trx => {
         await preparePages(job, trx)
         await leased(trx, job).update({ prepared: true })
-      })
+      }, { currentStatusOnly: true })
     }
-    const queue = db('pageTranslationItems').where({ jobId: job.id }).whereNot('state', 'DONE')
-    item = await queue.clone().where({ kind: 'PAGE' }).orderBy('id').first()
+    const pageQueue = queue.clone().where({ kind: 'PAGE' })
+    // Publish any previously committed writes, including after a worker restart.
+    if (stopping) pageQueue.where({ state: 'FINALIZING' })
+    item = await pageQueue.orderBy('id').first()
     if (item) {
-      const request = translate || (segments => gemini.translate(segments, {
-        ...gemini.configuration(), source: job.sourceLocale, target: job.targetLocale
-      }))
       if (item.state !== 'FINALIZING') {
-        item = await translateItem(job, item, user, request)
+        if (job.mode === 'ROLLBACK') {
+          item = await withLease(job, trx => rollback.restore(trx, job, item, user))
+        } else {
+          const request = translate || (segments => gemini.translate(segments, {
+            ...gemini.configuration(), source: job.sourceLocale, target: job.targetLocale
+          }))
+          item = await translateItem(job, item, user, request)
+        }
       }
       if (item) {
         await finishPage(job, item)
@@ -664,6 +787,10 @@ async function runNext({ translate } = {}) {
       await refreshLinks(job, item)
       return
     }
+    if (stopping) {
+      await conclude(job, 'STOPPED')
+      return
+    }
     const issues = await db('pageTranslationItems').where({ jobId: job.id }).whereIn('result', issueResults).first()
     await conclude(job, issues ? 'COMPLETED_WITH_ISSUES' : 'COMPLETED')
   } catch (err) {
@@ -676,12 +803,19 @@ async function runNext({ translate } = {}) {
     } else if ((item.state === 'FINALIZING' || item.kind === 'LINKS') && item.attempts < 2) {
       await withLease(job, trx => trx('pageTranslationItems').where({ id: item.id }).increment('attempts', 1))
     } else {
-      await completeItem(job, item, 'FAILED', 'The server could not save or render this page. Run incremental sync again.')
+      const message = job.mode === 'ROLLBACK' ?
+        (item.writeResult === 'RESTORED' ? 'RESTORED_EFFECTS_FAILED' : 'ROLLBACK_FAILED') :
+        'The server could not save or render this page. Run incremental sync again.'
+      await completeItem(job, item, 'FAILED', message)
     }
   } finally {
     clearInterval(renew)
-    await leased(db, job).update({ leaseOwner: null, leaseUntil: 0 })
+    await leased(db, job).update({
+      status: db.raw('CASE WHEN ?? = ? THEN ? ELSE ?? END', ['status', 'PAUSING', 'PAUSED', 'status']),
+      leaseOwner: null,
+      leaseUntil: 0
+    })
   }
 }
 
-module.exports = { available, previewInitialization, start, retry, listJobs, getJob, getIssues, getResults, runNext }
+module.exports = { available, previewInitialization, previewRollback: rollback.preview, startRollback, start, retry, control, listJobs, getJob, getIssues, getResults, runNext }

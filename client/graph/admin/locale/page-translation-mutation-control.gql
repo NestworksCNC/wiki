@@ -1,0 +1,12 @@
+mutation PageTranslationControl($jobId: ID!, $action: PageTranslationAction!) {
+  pageTranslation {
+    control(jobId: $jobId, action: $action) {
+      jobId
+      responseResult {
+        succeeded
+        slug
+        message
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@
       availability
       code
       createdAt
+      isTranslationTargetDisabled
       isInstalled
       installDate
       isRTL

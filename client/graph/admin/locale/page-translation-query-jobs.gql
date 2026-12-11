@@ -1,7 +1,7 @@
-query PageTranslationJobs {
+query PageTranslationJobs($beforeId: ID) {
   pageTranslation {
     available
-    jobs {
+    jobs(beforeId: $beforeId) {
       id
       mode
       sourceLocale
@@ -15,6 +15,7 @@ query PageTranslationJobs {
       total
       processed
       created
+      restored
       retranslated
       updated
       skipped

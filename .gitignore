@@ -26,8 +26,12 @@ server/views/setup.pug
 .webpack-cache
 .fusebox
 
+# CodeGraph index
+/.codegraph/
+
 # Config Files
 /config.yml
+/AGENTS.md
 
 # Data directories
 /repo
