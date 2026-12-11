@@ -18,6 +18,14 @@ module.exports = {
     initializationPreview: (obj, args) => jobs.previewInitialization(args)
   },
   PageTranslationMutation: {
+    async control(obj, args) {
+      try {
+        const job = await jobs.control(args)
+        return { responseResult: graphHelper.generateSuccess(), jobId: job.id }
+      } catch (err) {
+        return graphHelper.generateError(err)
+      }
+    },
     async start(obj, args, { req }) {
       try {
         const job = await jobs.start({ ...args, userId: req.user.id })

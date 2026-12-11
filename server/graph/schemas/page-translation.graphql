@@ -16,9 +16,16 @@ type PageTranslationQuery {
 }
 
 type PageTranslationMutation {
+  control(jobId: ID!, action: PageTranslationAction!): PageTranslationStartResult!
   start(mode: PageTranslationMode!, sourceLocale: String!, targetLocale: String!, confirmation: String): PageTranslationStartResult!
   rollback(jobId: ID!, confirmation: String!): PageTranslationStartResult!
   retry(jobId: ID!, itemId: Int!): PageTranslationStartResult!
+}
+
+enum PageTranslationAction {
+  PAUSE
+  RESUME
+  TERMINATE
 }
 
 type PageTranslationRollbackPreview {
@@ -48,6 +55,10 @@ enum PageTranslationMode {
 enum PageTranslationStatus {
   QUEUED
   RUNNING
+  PAUSING
+  PAUSED
+  STOPPING
+  STOPPED
   COMPLETED
   COMPLETED_WITH_ISSUES
   FAILED

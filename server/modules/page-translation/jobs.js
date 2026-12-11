@@ -7,7 +7,10 @@ const { isVisible, published, fingerprint, headingAnchors } = require('./page-st
 
 /* global WIKI */
 
-const active = ['QUEUED', 'RUNNING']
+const runnable = ['QUEUED', 'RUNNING']
+const draining = ['PAUSING', 'STOPPING']
+const workerStatuses = [...runnable, ...draining]
+const unfinished = [...workerStatuses, 'PAUSED']
 const issueResults = ['CONFLICT', 'FAILED', 'NEEDS_INIT']
 const results = {
   CREATED: 'created',
@@ -277,7 +280,7 @@ async function withProgress(jobs) {
 
 async function listJobs(beforeId) {
   const db = WIKI.models.knex
-  const recent = db('pageTranslationJobs').whereNotIn('status', active)
+  const recent = db('pageTranslationJobs').whereNotIn('status', unfinished)
     .orderBy('finishedAt', 'desc').orderBy('id', 'desc').limit(12)
   if (beforeId) {
     const cursor = await db('pageTranslationJobs').where({ id: beforeId }).first('finishedAt')
@@ -289,7 +292,7 @@ async function listJobs(beforeId) {
     return withProgress(await recent)
   }
   const [running, finished] = await Promise.all([
-    db('pageTranslationJobs').whereIn('status', active).orderBy('createdAt', 'desc'),
+    db('pageTranslationJobs').whereIn('status', unfinished).orderBy('createdAt', 'desc'),
     recent
   ])
   return withProgress(running.concat(finished))
@@ -298,6 +301,36 @@ async function listJobs(beforeId) {
 async function getJob(id) {
   const job = await WIKI.models.knex('pageTranslationJobs').where({ id }).first()
   return job ? (await withProgress([job]))[0] : null
+}
+
+async function control({ jobId, action }) {
+  const db = WIKI.models.knex
+  const job = db('pageTranslationJobs').where({ id: jobId })
+  let changed
+  let accepted
+  switch (action) {
+    case 'PAUSE':
+      // Keep a live worker's lease until it finishes the page it already claimed.
+      changed = await job.clone().whereIn('status', runnable).update({
+        status: db.raw('CASE WHEN ?? IS NULL THEN ? ELSE ? END', ['leaseOwner', 'PAUSED', 'PAUSING'])
+      })
+      accepted = ['PAUSING', 'PAUSED']
+      break
+    case 'RESUME':
+      changed = await job.clone().where({ status: 'PAUSED' }).update({ status: 'QUEUED' })
+      accepted = runnable
+      break
+    case 'TERMINATE':
+      changed = await job.clone().whereIn('status', [...runnable, 'PAUSING', 'PAUSED']).update({ status: 'STOPPING' })
+      accepted = ['STOPPING', 'STOPPED']
+      break
+    default:
+      throw new Error('Unknown translation task action.')
+  }
+  if (!changed && !await job.whereIn('status', accepted).first('id')) {
+    throw new Error('The translation task is no longer in a state that allows this action.')
+  }
+  return { id: jobId }
 }
 
 function getResults(id, page = 0, result) {
@@ -319,7 +352,7 @@ function getIssues(id, page) {
 }
 
 function leased(db, job) {
-  return db('pageTranslationJobs').where({ id: job.id, leaseOwner: job.leaseOwner }).whereIn('status', active)
+  return db('pageTranslationJobs').where({ id: job.id, leaseOwner: job.leaseOwner }).whereIn('status', workerStatuses)
 }
 
 async function withLease(job, callback) {
@@ -621,7 +654,7 @@ async function prepareLinks(job) {
       .join('pageTranslationJobs as job', 'job.id', 'item.jobId')
       .where({ 'job.sourceLocale': job.sourceLocale, 'job.targetLocale': job.targetLocale, 'item.kind': 'LINKS' })
       .groupBy('item.pageId').max('item.id')
-    const failedRefreshes = ['RETRY', 'ROLLBACK'].includes(job.mode) ? [] : await trx('pageTranslationItems as item')
+    const failedRefreshes = job.status === 'STOPPING' || ['RETRY', 'ROLLBACK'].includes(job.mode) ? [] : await trx('pageTranslationItems as item')
       .join('pages', 'pages.id', 'item.pageId')
       .whereIn('item.id', lastLinkAttempts).where('item.result', 'FAILED')
       .select('pages.id', 'pages.path')
@@ -654,7 +687,7 @@ async function refreshLinks(job, item) {
 }
 
 function conclude(job, status, message = null) {
-  return withLease(job, trx => leased(trx, job).update({
+  return withLease(job, trx => leased(trx, job).where({ status: job.status }).update({
     status,
     message,
     claimKey: job.id,
@@ -668,18 +701,27 @@ async function runNext({ translate } = {}) {
   const online = available()
   const db = WIKI.models.knex
   const now = Date.now()
-  const ready = () => db('pageTranslationJobs').whereIn('status', active).where('leaseUntil', '<=', now)
+  const ready = () => db('pageTranslationJobs').whereIn('status', workerStatuses).where('leaseUntil', '<=', now)
     .modify(query => {
       if (!online) {
-        query.where({ mode: 'ROLLBACK' })
+        query.where(group => group.where({ mode: 'ROLLBACK' }).orWhereIn('status', draining))
       }
     })
-  const job = await ready().orderBy('createdAt').orderBy('id').first()
+  const job = await ready().orderByRaw('CASE WHEN ?? IN (?, ?) THEN 0 ELSE 1 END', ['status', ...draining])
+    .orderBy('createdAt').orderBy('id').first()
   if (!job) {
     return
   }
+  const claim = ready().where({ id: job.id, status: job.status })
+  if (job.status === 'PAUSING') {
+    // The previous worker exited before it could acknowledge the pause.
+    await claim.update({ status: 'PAUSED', leaseOwner: null, leaseUntil: 0 })
+    return
+  }
+  const stopping = job.status === 'STOPPING'
+  job.status = stopping ? 'STOPPING' : 'RUNNING'
   job.leaseOwner = randomUUID()
-  if (!await ready().where({ id: job.id }).update({ leaseOwner: job.leaseOwner, leaseUntil: now + leaseDuration, status: 'RUNNING' })) {
+  if (!await claim.update({ leaseOwner: job.leaseOwner, leaseUntil: now + leaseDuration, status: job.status })) {
     return
   }
   const renew = setInterval(() => {
@@ -689,15 +731,15 @@ async function runNext({ translate } = {}) {
   try {
     const storageError = storageMessage()
     if (storageError) {
-      await conclude(job, 'FAILED', storageError)
+      await conclude(job, stopping ? 'STOPPED' : 'FAILED', storageError)
       return
     }
     const user = await WIKI.models.users.query().findById(job.userId).withGraphFetched('groups')
     if (!user || !user.isActive || !WIKI.auth.checkAccess(user, ['manage:system'])) {
-      await conclude(job, 'FAILED', 'The requesting administrator no longer has access.')
+      await conclude(job, stopping ? 'STOPPED' : 'FAILED', 'The requesting administrator no longer has access.')
       return
     }
-    if (job.mode !== 'ROLLBACK' && isTranslationTargetDisabled(job.targetLocale)) {
+    if (!stopping && job.mode !== 'ROLLBACK' && isTranslationTargetDisabled(job.targetLocale)) {
       // After an upgrade, finish publishing an already committed page before releasing the job.
       item = await db('pageTranslationItems').where({ jobId: job.id, kind: 'PAGE', state: 'FINALIZING' }).orderBy('id').first()
       if (item) {
@@ -707,14 +749,17 @@ async function runNext({ translate } = {}) {
       }
       return
     }
-    if (!job.prepared) {
+    if (!stopping && !job.prepared) {
       await withLease(job, async trx => {
         await preparePages(job, trx)
         await leased(trx, job).update({ prepared: true })
       })
     }
     const queue = db('pageTranslationItems').where({ jobId: job.id }).whereNot('state', 'DONE')
-    item = await queue.clone().where({ kind: 'PAGE' }).orderBy('id').first()
+    const pageQueue = queue.clone().where({ kind: 'PAGE' })
+    // Publish any previously committed writes, including after a worker restart.
+    if (stopping) pageQueue.where({ state: 'FINALIZING' })
+    item = await pageQueue.orderBy('id').first()
     if (item) {
       if (item.state !== 'FINALIZING') {
         if (job.mode === 'ROLLBACK') {
@@ -739,6 +784,10 @@ async function runNext({ translate } = {}) {
       await refreshLinks(job, item)
       return
     }
+    if (stopping) {
+      await conclude(job, 'STOPPED')
+      return
+    }
     const issues = await db('pageTranslationItems').where({ jobId: job.id }).whereIn('result', issueResults).first()
     await conclude(job, issues ? 'COMPLETED_WITH_ISSUES' : 'COMPLETED')
   } catch (err) {
@@ -758,8 +807,12 @@ async function runNext({ translate } = {}) {
     }
   } finally {
     clearInterval(renew)
-    await leased(db, job).update({ leaseOwner: null, leaseUntil: 0 })
+    await leased(db, job).update({
+      status: db.raw('CASE WHEN ?? = ? THEN ? ELSE ?? END', ['status', 'PAUSING', 'PAUSED', 'status']),
+      leaseOwner: null,
+      leaseUntil: 0
+    })
   }
 }
 
-module.exports = { available, previewInitialization, previewRollback: rollback.preview, startRollback, start, retry, listJobs, getJob, getIssues, getResults, runNext }
+module.exports = { available, previewInitialization, previewRollback: rollback.preview, startRollback, start, retry, control, listJobs, getJob, getIssues, getResults, runNext }

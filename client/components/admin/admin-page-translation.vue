@@ -101,11 +101,25 @@
             span.ml-auto {{ label(job.status) }} · {{ job.processed }} / {{ job.total }}
           v-progress-linear.mt-2(
             :value='progress'
-            :indeterminate='active(job) && (!job.prepared || job.processed === job.total)'
+            :indeterminate='canPause && (!job.prepared || job.processed === job.total)'
             :aria-label='label("progress")'
           )
-          .body-2.mt-2(v-if='active(job) && job.prepared && job.processed === job.total') {{ label('refreshLinks') }}
+          .body-2.mt-2(v-if='canPause && job.prepared && job.processed === job.total') {{ label('refreshLinks') }}
           .error--text.mt-2(v-if='job.message') {{ job.message }}
+        .d-flex.flex-wrap.mt-2(v-if='canTerminate')
+          v-btn.mr-2(v-if='canPause', small, outlined, :disabled='!!starting', data-cy='translation-pause', @click='controlJob("PAUSE")') {{ label('pause') }}
+          v-btn.mr-2(v-if='job.status === "PAUSED"', small, outlined, :disabled='!!starting', data-cy='translation-resume', @click='controlJob("RESUME")') {{ label('resume') }}
+          v-btn(small, outlined, color='error', :disabled='!!starting', data-cy='translation-stop', @click='stopJobId = job.id') {{ label('terminate') }}
+        v-dialog(:value='stopJobId === job.id && canTerminate', max-width='460', @input='!$event && (stopJobId = null)')
+          v-card(v-if='stopJobId === job.id && canTerminate')
+            v-card-title {{ label('confirmStop') }}
+            v-card-text
+              p {{ jobName(job) }}
+              p.mb-0 {{ label('stopExplanation') }}
+            v-card-actions
+              v-spacer
+              v-btn(text, data-cy='translation-stop-cancel', @click='stopJobId = null') {{ $t('common:actions.cancel') }}
+              v-btn(color='error', depressed, data-cy='translation-stop-confirm', @click='controlJob("TERMINATE")') {{ label('confirmStop') }}
         admin-page-translation-rollback(
           v-if='job.mode === "INITIALIZE" && !active(job)'
           :key='job.id'
@@ -182,6 +196,7 @@ import resultsQuery from 'gql/admin/locale/page-translation-query-results.gql'
 import previewQuery from 'gql/admin/locale/page-translation-query-preview.gql'
 import startMutation from 'gql/admin/locale/page-translation-mutation-start.gql'
 import retryMutation from 'gql/admin/locale/page-translation-mutation-retry.gql'
+import controlMutation from 'gql/admin/locale/page-translation-mutation-control.gql'
 
 const english = {
   rollback: 'Roll back full retranslations',
@@ -247,6 +262,16 @@ const english = {
   RETRY: 'Retry page translation',
   QUEUED: 'Queued',
   RUNNING: 'Running',
+  PAUSING: 'Pausing after the current step',
+  PAUSED: 'Paused',
+  STOPPING: 'Stopping',
+  STOPPED: 'Terminated',
+  pause: 'Pause',
+  resume: 'Resume',
+  terminate: 'Terminate',
+  confirmStop: 'Confirm termination',
+  stopExplanation: 'The current step will finish and completed pages will be kept. Termination is permanent.',
+  controlError: 'Could not update the task. Check its current status.',
   COMPLETED: 'Completed',
   COMPLETED_WITH_ISSUES: 'Completed with issues',
   FAILED: 'Failed',
@@ -322,6 +347,16 @@ const chinese = {
   RETRY: '单篇重试',
   QUEUED: '排队中',
   RUNNING: '运行中',
+  PAUSING: '正在暂停，等待当前步骤完成',
+  PAUSED: '已暂停',
+  STOPPING: '正在终止',
+  STOPPED: '已终止',
+  pause: '暂停',
+  resume: '继续',
+  terminate: '终止',
+  confirmStop: '确认终止任务',
+  stopExplanation: '当前步骤会执行完毕，已完成的页面会保留。终止后无法继续此任务。',
+  controlError: '操作失败，请查看任务的当前状态。',
   COMPLETED: '已完成',
   COMPLETED_WITH_ISSUES: '已完成，有待处理页面',
   FAILED: '失败',
@@ -354,6 +389,7 @@ export default {
       resultPage: 1,
       resultResponse: null,
       initializationPreview: null,
+      stopJobId: null,
       starting: '',
       retryingItemId: null,
       error: '',
@@ -369,6 +405,12 @@ export default {
     }
   },
   computed: {
+    canPause() {
+      return this.job && ['QUEUED', 'RUNNING'].includes(this.job.status)
+    },
+    canTerminate() {
+      return this.canPause || (this.job && ['PAUSING', 'PAUSED'].includes(this.job.status))
+    },
     willOverwrite() {
       return !!this.initializationPreview && this.initializationPreview.retranslationCount > 0
     },
@@ -398,7 +440,7 @@ export default {
       if (this.job.total) {
         return 100 * this.job.processed / this.job.total
       }
-      return this.active(this.job) ? 0 : 100
+      return this.active(this.job) || this.job.status === 'STOPPED' ? 0 : 100
     },
     resultCount() {
       return this.job ? this.job[this.resultFilter ? this.visibleCounters[this.resultFilter] : 'issueCount'] : 0
@@ -429,6 +471,7 @@ export default {
       this.applyTargetDefault()
     },
     selectedId() {
+      this.stopJobId = null
       this.selectResult(null)
     },
     resultRequest() {
@@ -458,7 +501,7 @@ export default {
         this.label(job.mode) + ' · ' + this.$moment(job.createdAt).format('L LT')
     },
     active(job) {
-      return job.status === 'QUEUED' || job.status === 'RUNNING'
+      return !job.finishedAt
     },
     pairInProgress(sourceLocale, targetLocale) {
       return this.jobs.some(job => this.active(job) && job.sourceLocale === sourceLocale && job.targetLocale === targetLocale)
@@ -608,6 +651,18 @@ export default {
       this.starting = mode
       try {
         await this.submitJob(startMutation, { mode, sourceLocale, targetLocale, confirmation }, 'start', 'startError')
+      } finally {
+        this.starting = ''
+      }
+    },
+    async controlJob(action) {
+      if (this.starting || !this.job) return
+      const jobId = this.job.id
+      if (action === 'TERMINATE' && this.stopJobId !== jobId) return
+      this.stopJobId = null
+      this.starting = action
+      try {
+        await this.submitJob(controlMutation, { jobId, action }, 'control', 'controlError')
       } finally {
         this.starting = ''
       }

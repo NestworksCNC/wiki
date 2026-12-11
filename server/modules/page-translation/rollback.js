@@ -5,7 +5,7 @@ const { fingerprint, published } = require('./page-state')
 
 async function originalJob(db, id) {
   const job = await db('pageTranslationJobs').where({ id, mode: 'INITIALIZE' }).first()
-  if (!job || !job.finishedAt || !['COMPLETED', 'COMPLETED_WITH_ISSUES', 'FAILED'].includes(job.status)) {
+  if (!job || !job.finishedAt || !['COMPLETED', 'COMPLETED_WITH_ISSUES', 'FAILED', 'STOPPED'].includes(job.status)) {
     throw new Error('Select a finished initialization task.')
   }
   return job

@@ -17,6 +17,13 @@ describe('Document translation in the language admin', () => {
       switch (operation.operationName) {
         case 'PageTranslationJobs':
           return { data: { pageTranslation: { available: true, jobs: job ? [job] : [] } } }
+        case 'PageTranslationControl': {
+          expect(operation.variables.jobId).to.equal(job.id)
+          const status = { PAUSE: 'PAUSED', RESUME: 'QUEUED', TERMINATE: 'STOPPED' }[operation.variables.action]
+          expect(status).to.be.a('string')
+          job = { ...job, status, finishedAt: status === 'STOPPED' ? '2026-01-05T10:05:00Z' : null }
+          return { data: { pageTranslation: { control: { jobId: job.id, responseResult: { succeeded: true, slug: 'ok', message: null } } } } }
+        }
         case 'PageTranslationInitializationPreview':
           expect(operation.variables).to.deep.equal({ sourceLocale: 'zh', targetLocale: 'fr' })
           return { data: { pageTranslation: { initializationPreview: { retranslationCount, confirmation: 'preview-token' } } } }
@@ -137,6 +144,13 @@ describe('Document translation in the language admin', () => {
     cy.get('[data-cy=translation-confirmation] [role=alert]').should('be.visible').and('contain', '3')
     cy.get('[data-cy=translation-confirm]').click()
     cy.get('[data-cy=translation-progress]').should('contain', '1 / 5')
+    cy.get('[data-cy=translation-pause]').click()
+    cy.get('[data-cy=translation-resume]').should('be.visible')
+    visitLanguageAdmin()
+    cy.get('[data-cy=translation-progress]').should('contain', '1 / 5')
+    cy.get('[data-cy=translation-initialize]').should('be.disabled')
+    cy.get('[data-cy=translation-resume]').click()
+    cy.get('[data-cy=translation-pause]').should('be.visible')
     cy.visit('/a')
     cy.then(() => {
       job = { ...job, processed: 3, created: 2, retranslated: 1 }
@@ -144,9 +158,13 @@ describe('Document translation in the language admin', () => {
     visitLanguageAdmin()
     cy.get('[data-cy=translation-progress]').should('contain', '3 / 5')
     cy.get('[data-cy=translation-incremental]').should('be.disabled')
-    cy.then(() => {
-      job = { ...job, status: 'COMPLETED', finishedAt: '2026-01-05T10:05:00Z', processed: 5 }
-    })
+    cy.get('[data-cy=translation-stop]').click()
+    cy.get('[data-cy=translation-stop-cancel]').click()
+    cy.then(() => expect(job.status).to.equal('QUEUED'))
+    cy.get('[data-cy=translation-stop]').click()
+    cy.get('[data-cy=translation-stop-confirm]').click()
+    cy.get('[data-cy=translation-stop]').should('not.exist')
+    cy.get('[data-cy=translation-progress]').should('contain', '3 / 5')
     cy.get('[data-cy=rollback-preview]').click()
     cy.get('[data-cy=rollback-confirm]').should('be.enabled')
     cy.contains('Manuel original').should('be.visible')

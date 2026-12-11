@@ -156,6 +156,73 @@ test('logs segment mismatches for the failed batch without storing the response 
   })
 })
 
+test('pauses at the current page and resumes the same job without retranslating completed pages', async () => {
+  await create('zh', 'first', '第一篇')
+  await create('zh', 'second', '第二篇')
+  const { id } = await initialize()
+  const control = action => jobs.control({ jobId: id, action })
+  await jobs.runNext({ translate: async segments => {
+    await control('PAUSE')
+    expect((await jobs.getJob(id)).status).toBe('PAUSING')
+    return translator(segments)
+  } })
+  await jobs.runNext({ translate: translator })
+  expect(await jobs.getJob(id)).toMatchObject({ status: 'PAUSED', processed: 1, total: 2, finishedAt: null })
+  await control('PAUSE')
+  expect(await jobs.listJobs()).toContainEqual(expect.objectContaining({ id, status: 'PAUSED' }))
+  await expect(jobs.start({ ...request, mode: 'INCREMENTAL' })).rejects.toThrow(/running/i)
+  await control('RESUME')
+  await control('RESUME')
+  expect(await finish(id)).toMatchObject({ id, status: 'COMPLETED', processed: 2, created: 2 })
+  expect(translator).toHaveBeenCalledTimes(2)
+  await expect(control('TERMINATE')).rejects.toThrow()
+})
+
+test.each(['PAUSED', 'RUNNING'])('terminates a %s job and keeps its completed pages and rollback history', async state => {
+  await create('zh', 'first', '第一篇')
+  const target = await create(targetLocale, 'first', 'Original')
+  await create('zh', 'second', '第二篇')
+  const { id } = await initialize()
+  const control = action => jobs.control({ jobId: id, action })
+  await jobs.runNext({ translate: async segments => {
+    if (state === 'RUNNING') await control('TERMINATE')
+    return translator(segments)
+  } })
+  if (state === 'PAUSED') {
+    await control('PAUSE')
+    expect((await jobs.getJob(id)).status).toBe('PAUSED')
+  }
+  await control('TERMINATE')
+  WIKI.config.offline = true
+  await jobs.runNext({ translate: translator })
+  expect(await jobs.getJob(id)).toMatchObject({ status: 'STOPPED', total: 2, processed: 1, retranslated: 1, finishedAt: expect.any(String) })
+  await control('TERMINATE')
+  await expect(control('RESUME')).rejects.toThrow()
+  expect(translator).toHaveBeenCalledTimes(1)
+  expect(await pages.query().findById(target.id)).toMatchObject({ content: 'FR 第一篇' })
+  expect(await pages.query().findOne({ localeCode: targetLocale, path: 'second' })).toBeUndefined()
+  expect((await jobs.previewRollback(id)).items).toEqual([expect.objectContaining({ path: 'first', reason: 'READY' })])
+  WIKI.config.offline = false
+  expect((await initialize()).id).not.toBe(id)
+})
+
+test('recovers a pending pause after worker lease expiry and can stop an unprepared task offline', async () => {
+  const { id } = await jobs.start({ ...request, mode: 'INCREMENTAL' })
+  await db('pageTranslationJobs').where({ id }).update({ leaseOwner: 'old-worker', leaseUntil: 1, status: 'RUNNING' })
+  await jobs.control({ jobId: id, action: 'PAUSE' })
+  WIKI.config.offline = true
+  await jobs.runNext({ translate: translator })
+  const paused = await jobs.getJob(id)
+  expect(paused).toMatchObject({ status: 'PAUSED', leaseOwner: null })
+  expect(paused.prepared).toBeFalsy()
+  await jobs.control({ jobId: id, action: 'TERMINATE' })
+  await jobs.runNext({ translate: translator })
+  const stopped = await jobs.getJob(id)
+  expect(stopped).toMatchObject({ status: 'STOPPED', processed: 0 })
+  expect(stopped.prepared).toBeFalsy()
+  expect(translator).not.toHaveBeenCalled()
+})
+
 test('paginates results for the selected task and counts only completed page translations', async () => {
   const { id } = await initialize()
   await db('pageTranslationJobs').insert({
@@ -378,6 +445,28 @@ test('resuming after a committed page does not add a second history version', as
   await db('pageTranslationJobs').where({ id }).update({ leaseOwner: 'stopped-process', leaseUntil: 1 })
   expect(await finish(id)).toMatchObject({ status: 'COMPLETED', retranslated: 1 })
   expect(await pageHistory.query().where({ pageId: target.id }).select('content')).toEqual([{ content: 'Old English' }])
+  expect(translator).toHaveBeenCalledTimes(1)
+})
+
+test('termination finishes publishing committed writes after a worker restart and leaves pending pages untouched', async () => {
+  const source = await create('zh', 'first', '第一篇')
+  await create('zh', 'second', '第二篇')
+  const { id } = await initialize()
+  pages.renderPage.mockRejectedValueOnce(new Error('Interrupted'))
+  await jobs.runNext({ translate: translator })
+  const binding = () => db('pageTranslations').where({ sourcePageId: source.id }).first()
+  const saved = await binding()
+  expect(saved.pendingItemId).toBeTruthy()
+  await db('pageTranslationJobs').where({ id }).update({ leaseOwner: 'old-worker', leaseUntil: 1 })
+  // A page linking to the newly translated path also needs its final link refresh.
+  await db('pageLinks').insert({ pageId: saved.targetPageId, localeCode: targetLocale, path: 'first' })
+  await jobs.control({ jobId: id, action: 'TERMINATE' })
+  WIKI.config.offline = true
+  for (let i = 0; i < 3; i++) await jobs.runNext({ translate: translator })
+  expect(await jobs.getJob(id)).toMatchObject({ status: 'STOPPED', total: 2, processed: 1, created: 1 })
+  expect((await binding()).pendingItemId).toBeNull()
+  expect(await db('pageTranslationItems').where({ jobId: id, kind: 'LINKS' }).first()).toMatchObject({ result: 'UPDATED' })
+  expect(await pages.query().findOne({ localeCode: targetLocale, path: 'second' })).toBeUndefined()
   expect(translator).toHaveBeenCalledTimes(1)
 })
 
