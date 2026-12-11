@@ -7,8 +7,10 @@
         | {{ label('configuration') }}
       v-alert(v-else-if='locales.length < 2', type='info', text, dense)
         | {{ label('installLanguages') }}
+      v-alert(v-else-if='!allowedTargets.length', type='info', text, dense)
+        | {{ label('noTargetLanguage') }}
       v-layout(row, wrap)
-        v-flex(xs12, sm6)
+        v-flex(xs12, sm6, data-cy='translation-source')
           v-select(
             v-model='sourceLocale'
             :items='locales'
@@ -20,10 +22,12 @@
             dense
             hide-details
           )
-        v-flex(xs12, sm6)
+        v-flex(xs12, sm6, data-cy='translation-target')
           v-select(
             v-model='targetLocale'
             :items='targetLanguages'
+            item-disabled='isTranslationTargetDisabled'
+            :disable-lookup='targetLanguages.length !== allowedTargets.length'
             item-value='code'
             item-text='nativeName'
             :label='label("target")'
@@ -52,19 +56,31 @@
       v-alert.mt-4.mb-0(v-if='error', type='error', text, dense) {{ error }}
       v-dialog(
         :value='!!initializationPreview'
-        max-width='460'
+        max-width='520'
         @input='!$event && (initializationPreview = null)'
       )
         v-card(v-if='initializationPreview', data-cy='translation-confirmation')
           v-card-title {{ label('INITIALIZE') }}
           v-card-text
-            p {{ localeName(initializationPreview.sourceLocale) }} → {{ localeName(initializationPreview.targetLocale) }}
-            p {{ label('retranslationPreview', { pageCount: initializationPreview.retranslationCount }) }}
-            p.mb-0 {{ label('initializationHistory') }}
-          v-card-actions
-            v-spacer
+            p.mb-3 {{ localeName(initializationPreview.sourceLocale) }} → {{ localeName(initializationPreview.targetLocale) }}
+            v-alert(
+              color='error'
+              :type='willOverwrite ? "error" : "info"'
+              :role='willOverwrite ? "alert" : "status"'
+              border='left'
+              text
+            )
+              strong.text-h6.font-weight-bold {{ label('overwritePreview', { pageCount: initializationPreview.retranslationCount, targetLanguage: localeName(initializationPreview.targetLocale) }) }}
+            p(v-if='willOverwrite') {{ label('overwriteHistory') }}
+            p.mb-0 {{ label('createMissingTranslations') }}
+          v-card-actions.flex-wrap.justify-end
             v-btn(text, data-cy='translation-cancel', @click='initializationPreview = null') {{ $t('common:actions.cancel') }}
-            v-btn(color='primary', depressed, data-cy='translation-confirm', @click='confirmInitialization') {{ label('confirmInitialization') }}
+            v-btn(
+              :color='willOverwrite ? "error" : "primary"'
+              depressed
+              data-cy='translation-confirm'
+              @click='confirmInitialization'
+            ) {{ willOverwrite ? label('confirmOverwrite', { pageCount: initializationPreview.retranslationCount }) : label('confirmInitialization') }}
       template(v-if='job')
         v-divider.my-4
         v-select(
@@ -199,9 +215,12 @@ const english = {
   source: 'Source language',
   target: 'Target language',
   configuration: 'Enable online mode and set gemini.apiKey and gemini.model in config.yml.',
+  noTargetLanguage: 'Select another source or install a target language other than English or Chinese.',
   installLanguages: 'Install at least two languages to translate documents.',
-  retranslationPreview: 'This task will fully retranslate existing pages ({{pageCount}} in total).',
-  initializationHistory: 'Previous translations will be saved in page history. Pages without translations will receive new ones.',
+  overwritePreview: 'Original {{targetLanguage}} pages to overwrite · {{pageCount}}',
+  overwriteHistory: 'New translations will replace the current content of these pages. You can view the originals in page history.',
+  createMissingTranslations: 'Pages without a translation will get a new one.',
+  confirmOverwrite: 'Confirm overwrite ({{pageCount}})',
   confirmInitialization: 'Start initialization',
   previewError: 'Could not load the initialization preview.',
   previewChanged: 'The pages to retranslate have changed. Open the preview again and confirm the updated count.',
@@ -271,9 +290,12 @@ const chinese = {
   source: '源语言',
   target: '目标语言',
   configuration: '请启用在线模式，并在服务端 config.yml 中设置 gemini.apiKey 和 gemini.model。',
+  noTargetLanguage: '当前没有可用的目标语言。请选择其他源语言，或安装中英文以外的目标语言。',
   installLanguages: '安装至少两种语言后即可翻译文档。',
-  retranslationPreview: '预计将全文重译 {{pageCount}} 篇已有译文。',
-  initializationHistory: '旧译文会保存在页面历史中。尚无译文的页面会生成新译文。',
+  overwritePreview: '预计覆盖 {{pageCount}} 篇「{{targetLanguage}}」原稿',
+  overwriteHistory: '新译文将替换这些页面的现有内容。覆盖前的原稿可在页面历史中查看。',
+  createMissingTranslations: '尚无译文的页面会生成新译文。',
+  confirmOverwrite: '确认覆盖 {{pageCount}} 篇',
   confirmInitialization: '确认并开始初始化',
   previewError: '无法加载初始化预览。',
   previewChanged: '待重译的页面已发生变化，请重新预览并确认。',
@@ -347,6 +369,9 @@ export default {
     }
   },
   computed: {
+    willOverwrite() {
+      return !!this.initializationPreview && this.initializationPreview.retranslationCount > 0
+    },
     visibleCounters() {
       return this.job.mode === 'ROLLBACK' ? { RESTORED: 'restored', SKIPPED: 'skipped', CONFLICT: 'conflicts', FAILED: 'failed' } : this.counters
     },
@@ -356,8 +381,11 @@ export default {
     targetLanguages() {
       return this.locales.filter(locale => locale.code !== this.sourceLocale)
     },
+    allowedTargets() {
+      return this.targetLanguages.filter(locale => !locale.isTranslationTargetDisabled)
+    },
     canStart() {
-      return this.canSubmit && this.sourceLocale && this.targetLocale &&
+      return this.canSubmit && this.sourceLocale && this.allowedTargets.some(locale => locale.code === this.targetLocale) &&
         !this.pairInProgress(this.sourceLocale, this.targetLocale)
     },
     canRetry() {
@@ -443,8 +471,8 @@ export default {
       this.applyTargetDefault()
     },
     applyTargetDefault() {
-      if (!this.targetLanguages.some(locale => locale.code === this.targetLocale)) {
-        this.targetLocale = this.targetLanguages.length ? this.targetLanguages[0].code : null
+      if (!this.allowedTargets.some(locale => locale.code === this.targetLocale)) {
+        this.targetLocale = this.allowedTargets.length ? this.allowedTargets[0].code : null
       }
     },
     itemMessage(item) {
@@ -499,6 +527,7 @@ export default {
           if (!this.selectedId && this.active(first)) {
             this.sourceLocale = first.sourceLocale
             this.targetLocale = first.targetLocale
+            this.applyTargetDefault()
           }
           this.selectedId = first.id
         }
@@ -573,7 +602,7 @@ export default {
       }
     },
     async start(mode, { sourceLocale, targetLocale, confirmation } = this) {
-      if (!this.canSubmit) {
+      if (!this.canStart || sourceLocale !== this.sourceLocale || targetLocale !== this.targetLocale) {
         return
       }
       this.starting = mode

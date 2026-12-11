@@ -1,3 +1,4 @@
+const { isTranslationTargetDisabled } = require('../../modules/page-translation/target-language')
 const graphHelper = require('../../helpers/graph')
 const _ = require('lodash')
 
@@ -9,6 +10,9 @@ module.exports = {
   },
   Mutation: {
     async localization() { return {} }
+  },
+  LocalizationLocale: {
+    isTranslationTargetDisabled: ({ code }) => isTranslationTargetDisabled(code)
   },
   LocalizationQuery: {
     async locales(obj, args, context, info) {

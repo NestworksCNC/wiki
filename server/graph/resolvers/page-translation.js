@@ -1,3 +1,4 @@
+const { isTranslationTargetDisabled } = require('../../modules/page-translation/target-language')
 const graphHelper = require('../../helpers/graph')
 const jobs = require('../../modules/page-translation/jobs')
 
@@ -46,6 +47,7 @@ module.exports = {
     issues: ({ id }, { page }) => jobs.getIssues(id, page)
   },
   PageTranslationResultItem: {
-    retryable: ({ kind, result, mode }) => kind === 'PAGE' && result === 'FAILED' && mode !== 'ROLLBACK'
+    retryable: ({ kind, result, mode, targetLocale }) => kind === 'PAGE' && result === 'FAILED' &&
+      mode !== 'ROLLBACK' && !isTranslationTargetDisabled(targetLocale)
   }
 }

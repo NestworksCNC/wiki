@@ -2,6 +2,7 @@ const { randomUUID } = require('crypto')
 const { contentTypes, digest, translatePage, TranslationSegmentMismatch } = require('./content')
 const gemini = require('./gemini')
 const rollback = require('./rollback')
+const { isTranslationTargetDisabled } = require('./target-language')
 const { isVisible, published, fingerprint, headingAnchors } = require('./page-state')
 
 /* global WIKI */
@@ -20,6 +21,7 @@ const results = {
 }
 const leaseDuration = 90000
 const resultPageSize = 25
+const targetDisabledMessage = 'English and Chinese are disabled as translation target languages.'
 const pageConflict = 'The target page changed or another page occupies its path.'
 const storageRequiringNamespaces = new Set(['azure', 'digitalocean', 's3', 's3generic', 'sftp'])
 
@@ -54,6 +56,9 @@ function storageMessage() {
 }
 
 async function validateRequest({ sourceLocale, targetLocale }) {
+  if (isTranslationTargetDisabled(targetLocale)) {
+    throw new Error(targetDisabledMessage)
+  }
   if (!available()) {
     throw new Error('Set gemini.apiKey and gemini.model in config.yml and enable online mode.')
   }
@@ -305,7 +310,7 @@ function getResults(id, page = 0, result) {
     query.whereIn('result', issueResults)
   }
   return query
-    .select('item.id', 'item.path', 'item.kind', 'item.result', 'item.message', 'job.mode').orderBy('item.id')
+    .select('item.id', 'item.path', 'item.kind', 'item.result', 'item.message', 'job.mode', 'job.targetLocale').orderBy('item.id')
     .offset(Math.min(Math.max(0, page), 1000000) * resultPageSize).limit(resultPageSize)
 }
 
@@ -690,6 +695,16 @@ async function runNext({ translate } = {}) {
     const user = await WIKI.models.users.query().findById(job.userId).withGraphFetched('groups')
     if (!user || !user.isActive || !WIKI.auth.checkAccess(user, ['manage:system'])) {
       await conclude(job, 'FAILED', 'The requesting administrator no longer has access.')
+      return
+    }
+    if (job.mode !== 'ROLLBACK' && isTranslationTargetDisabled(job.targetLocale)) {
+      // After an upgrade, finish publishing an already committed page before releasing the job.
+      item = await db('pageTranslationItems').where({ jobId: job.id, kind: 'PAGE', state: 'FINALIZING' }).orderBy('id').first()
+      if (item) {
+        await finishPage(job, item)
+      } else {
+        await conclude(job, 'FAILED', targetDisabledMessage)
+      }
       return
     }
     if (!job.prepared) {
