@@ -89,7 +89,7 @@ module.exports = class PageHistory extends Model {
    * Create Page Version
    */
   static async addVersion(opts, trx) {
-    await WIKI.models.pageHistory.query(trx).insert({
+    return WIKI.models.pageHistory.query(trx).insert({
       pageId: opts.id,
       authorId: opts.authorId,
       content: opts.content,

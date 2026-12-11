@@ -1,0 +1,12 @@
+mutation PageTranslationRollback($jobId: ID!, $confirmation: String!) {
+  pageTranslation {
+    rollback(jobId: $jobId, confirmation: $confirmation) {
+      jobId
+      responseResult {
+        succeeded
+        slug
+        message
+      }
+    }
+  }
+}

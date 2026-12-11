@@ -47,6 +47,7 @@ type LocalizationLocale {
   createdAt: Date!
   installDate: Date
   isInstalled: Boolean!
+  isTranslationTargetDisabled: Boolean!
   isRTL: Boolean!
   name: String!
   nativeName: String!
