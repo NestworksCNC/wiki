@@ -1,0 +1,227 @@
+@import '../../styles/variables.less';
+
+.button-height(@height, @font-size, @padding-x, @radius, @gap, @icon-size) {
+  &:global(.ant-btn) {
+    height: @height;
+    min-height: @height;
+    padding: 0 @padding-x;
+    border-radius: @radius;
+    font-size: @font-size;
+  }
+
+  .inner {
+    gap: @gap;
+  }
+
+  .prefixIcon,
+  .suffixIcon {
+    width: @icon-size;
+    height: @icon-size;
+    font-size: @icon-size;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+
+    :global(svg) {
+      display: block;
+      width: @icon-size;
+      height: @icon-size;
+    }
+  }
+}
+
+.button-variant-states(
+  @bg,
+  @color,
+  @border,
+  @bg-hover,
+  @bg-active,
+  @border-hover: @border,
+  @border-active: @border,
+  @color-hover: @color,
+  @color-active: @color
+) {
+  &:global(.ant-btn) {
+    background: @bg !important;
+    border: 1px solid @border !important;
+    color: @color !important;
+  }
+
+  &:global(.ant-btn:not(:disabled):hover) {
+    background: @bg-hover !important;
+    border-color: @border-hover !important;
+    color: @color-hover !important;
+    opacity: 1;
+  }
+
+  &:global(.ant-btn:not(:disabled):active) {
+    background: @bg-active !important;
+    border-color: @border-active !important;
+    color: @color-active !important;
+    opacity: 1;
+  }
+
+  .label,
+  .prefixIcon,
+  .suffixIcon {
+    color: inherit;
+  }
+}
+
+.button {
+  &:global(.ant-btn) {
+    box-sizing: border-box;
+    box-shadow: none !important;
+    font-family: @font-family-base;
+    font-weight: 500;
+    line-height: 1;
+  }
+
+  &:global(.ant-btn),
+  &:global(.ant-btn) > :global(span) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  // disabled：全 variant 统一灰底 + 浅灰字
+  &:global(.ant-btn:disabled),
+  &:global(.ant-btn-disabled) {
+    background: #ededed !important;
+    border-color: #ededed !important;
+    color: #b5b5b5 !important;
+    opacity: 1 !important;
+    cursor: not-allowed;
+    box-shadow: none !important;
+  }
+
+  &:global(.ant-btn:disabled) .label,
+  &:global(.ant-btn:disabled) .prefixIcon,
+  &:global(.ant-btn:disabled) .suffixIcon,
+  &:global(.ant-btn-disabled) .label,
+  &:global(.ant-btn-disabled) .prefixIcon,
+  &:global(.ant-btn-disabled) .suffixIcon {
+    color: #b5b5b5 !important;
+
+    :global(svg path) {
+      fill: #b5b5b5;
+    }
+  }
+}
+
+.inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.label {
+  display: inline-block;
+  line-height: 1;
+}
+
+.block {
+  &:global(.ant-btn) {
+    width: 100%;
+  }
+}
+
+.fixedWidth {
+  &:global(.ant-btn) {
+    width: 120px;
+  }
+}
+
+// height 28：字号 14px，padding-x 16px，圆角 8px，icon 14px
+.height28 {
+  .button-height(28px, 14px, 16px, 8px, 6px, 14px);
+}
+
+// height 32：字号 14px，padding-x 16px，圆角 8px，icon 14px
+.height32 {
+  .button-height(32px, 14px, 16px, 8px, 6px, 14px);
+}
+
+// height 36：字号 14px，padding-x 16px，圆角 12px，icon 14px
+.height36 {
+  .button-height(36px, 14px, 16px, 12px, 6px, 14px);
+}
+
+// height 40：字号 16px，padding-x 16px，圆角 12px，icon 16px
+.height40 {
+  .button-height(40px, 16px, 16px, 12px, 8px, 16px);
+}
+
+// height 48：字号 16px，padding-x 16px，圆角 12px，icon 16px
+.height48 {
+  .button-height(48px, 16px, 16px, 12px, 8px, 16px);
+}
+
+// height 56：字号 16px，padding-x 16px，圆角 12px，icon 16px
+.height56 {
+  .button-height(56px, 16px, 16px, 12px, 8px, 16px);
+}
+
+.variantWhite {
+  .button-variant-states(
+    #ffffff,
+    @main-text-color,
+    transparent,
+    #eaeaea,
+    #ffffff,
+    transparent,
+    transparent
+  );
+}
+
+.variantGray {
+  .button-variant-states(
+    #f7f7f7,
+    @main-text-color,
+    transparent,
+    #f1f1f1,
+    #303030,
+    transparent,
+    transparent,
+    @main-text-color,
+    #ffffff
+  );
+}
+
+.variantBlack {
+  .button-variant-states(
+    #303030,
+    #ffffff,
+    #303030,
+    #666666,
+    #181818,
+    #666666,
+    #181818
+  );
+}
+
+.variantOutlined {
+  .button-variant-states(
+    #ffffff,
+    @main-text-color,
+    #e5e5e5,
+    #f7f7f7,
+    #ffffff,
+    #e5e5e5,
+    #303030
+  );
+}
+
+.variantBrand {
+  .button-variant-states(
+    #017b44,
+    #ffffff,
+    #017b44,
+    #138b54,
+    #006536,
+    #138b54,
+    #006536
+  );
+}

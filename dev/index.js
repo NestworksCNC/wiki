@@ -40,9 +40,12 @@ const init = {
         }
       })
 
+      // Webpack 会把客服资源的新文件名写进这三个模板，无需因此重启后端。
       const devWatcher = chokidar.watch([
         './server',
-        '!./server/views/master.pug'
+        '!./server/views/master.pug',
+        '!./server/views/setup.pug',
+        '!./server/views/legacy/master.pug'
       ], {
         cwd: process.cwd(),
         ignoreInitial: true,
