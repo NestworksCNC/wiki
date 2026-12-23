@@ -69,6 +69,10 @@ html(lang=siteConfig.lang)
       <% } %>
     <% } %>
 
+    if showSupportChat
+      link(rel='stylesheet', href='/_assets/support/<%= compilation.support.css %>')
+      script(type='module', src='/_assets/support/<%= compilation.support.js %>')
+
     //- JS
     <% for (var index in htmlWebpackPlugin.files.js) { %>
       <% if (htmlWebpackPlugin.files.jsIntegrity) { %>
@@ -91,6 +95,8 @@ html(lang=siteConfig.lang)
     block head
 
   body
+    if showSupportChat
+      #wiki-support.wiki-support(data-language=siteConfig.lang, data-community=supportSite, data-turnstile=supportTurnstile, data-features=supportFeatures, dir='ltr')
     != analyticsCode.bodyStart
     block body
     != analyticsCode.bodyEnd

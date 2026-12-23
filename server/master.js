@@ -81,6 +81,7 @@ module.exports = async () => {
   // ----------------------------------------
 
   app.use('/', ctrl.ssl)
+  require('./core/support')(app)
 
   // ----------------------------------------
   // Passport Authentication

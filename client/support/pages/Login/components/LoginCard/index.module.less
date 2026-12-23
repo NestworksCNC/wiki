@@ -1,0 +1,159 @@
+.loginTokens() {
+  --login-card-ratio: 1.38945;
+  --login-surface-radius: clamp(12px, 2.35vmin, 24px);
+  --login-control-radius: clamp(8px, 1.18vmin, 12px);
+  --login-small-radius: clamp(6px, 0.92vmin, 9px);
+  --login-input-height: 40px;
+  --login-color-primary: #21a65b;
+  /* token: 品牌辅色1/品牌辅色1 */
+  --login-color-text: #3d3d3d;
+  /* token: 文本/一级文本 */
+  --login-color-secondary: #929292;
+  /* token: 文本/二级文本 */
+  --login-color-placeholder: #b5b5b5;
+  /* token: 文本/三级文本 */
+  --login-color-border: #e5e5e5;
+  /* token: 描边/输入框 */
+  --login-color-error: #d9363e;
+  /* token: 错误 */
+}
+
+.loginCard {
+  .loginTokens();
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+/* 仅弹窗：卡片 360px（与登录页 .formCenter 一致），Logo / Tab 水平居中；全页登录不走此规则 */
+.loginCardModal {
+  width: 360px;
+  max-width: 100%;
+  margin: 0 auto;
+  align-items: center;
+
+  .loginIcon {
+    align-self: center;
+  }
+
+  .tabs {
+    align-self: center;
+  }
+
+  .formContent {
+    width: 100%;
+    align-self: stretch;
+  }
+}
+
+.loginIcon {
+  display: block;
+  align-self: flex-start;
+  width: auto;
+  height: 32px;
+  margin-bottom: 32px;
+  cursor: pointer;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.loginIconStatic {
+  cursor: default;
+}
+
+.betaNotice {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin-bottom: 32px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: #f4fff6;
+}
+
+.betaNoticeIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  margin-right: 8px;
+  font-size: 14px;
+  color: #21a658;
+}
+
+.betaNoticeContent {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.betaNoticeLabel {
+  color: #21a658;
+}
+
+.betaNoticeDivider {
+  display: inline-block;
+  width: 1px;
+  height: 12px;
+  margin: 0 8px;
+  background: #b7e4c7;
+  vertical-align: -1px;
+}
+
+.betaNoticeDesc {
+  font-weight: 400;
+  color: #3d3d3d;
+}
+
+.tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  width: 210px;
+  flex-shrink: 0;
+  padding: 4px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: #f7f7f7;
+}
+
+.tab {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  font-size: 14px;
+  color: #757575;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: center;
+  border-radius: 12px;
+  background: transparent;
+  transition:
+    color 0.2s,
+    background 0.2s,
+    box-shadow 0.2s;
+}
+
+.tabActive {
+  color: #303030;
+  font-weight: 500;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.formContent {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  margin-top: 32px;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 0;
+}
+
+.formContentSignup {
+  margin-top: clamp(32px, 1vh, 16px);
+  overflow: visible;
+}

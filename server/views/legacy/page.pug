@@ -11,11 +11,8 @@ block body
     .header
       span.header-title= siteConfig.title
       span.header-deprecated!= t('outdatedBrowserWarning', { modernBrowser: '<a href="https://bestvpn.org/outdatedbrowser/en" rel="nofollow">' + t('modernBrowser') + '</a>', interpolation: { escapeValue: false } })
-      span.header-login
-        if !isAuthenticated
-          a(href='/login', title='Login')
-            i.mdi.mdi-account-circle
-        else
+      if isAuthenticated
+        span.header-login
           a(href='/logout', title='Logout')
             i.mdi.mdi-logout
     .main
