@@ -19,7 +19,7 @@ import { Welcome } from './guidance/Welcome';
 import styles from './index.less';
 import { UploadCard } from './messages/blocks/AttachmentCard';
 import { MessageBubble } from './messages/bubble/MessageBubble';
-import { GeneratingReply } from './messages/bubble/Reply';
+import { ReplyProgress } from './messages/bubble/Reply';
 import { serviceTimeline } from './messages/presets';
 import type { BlockContext } from './messages/types';
 import NewChatModal from './NewChatModal';
@@ -175,6 +175,8 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
   const nav = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const messages = snapshot?.messages ?? [];
+  const showReplyProgress =
+    !chat.offline && !chat.authIssue && (snapshot?.generating || chat.waitingForFirstReply);
   const state = snapshot?.support_state;
   const waiting = mode === 'waiting' && !!state?.version;
   const cancel = waiting && state?.can_cancel;
@@ -245,7 +247,8 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
     const el = scrollArea.current?.osInstance()?.elements().viewport;
     if (!el || !content.current) return;
     const scroll = () => {
-      if (follow.current && (messages.length || guides.length)) el.scrollTop = el.scrollHeight;
+      if (follow.current && (messages.length || guides.length || showReplyProgress))
+        el.scrollTop = el.scrollHeight;
     };
     scroll();
     const observer = new ResizeObserver(scroll);
@@ -257,7 +260,7 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
     messages.length,
     guides,
     mode,
-    snapshot?.generating,
+    showReplyProgress,
     overdue,
     suggestions,
     chat.serviceHistory,
@@ -418,7 +421,7 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
                 {showServiceHistory(message.message_seq)}
               </Fragment>
             ))}
-            {snapshot?.generating && <GeneratingReply />}
+            {showReplyProgress && <ReplyProgress generating={!!snapshot?.generating} />}
             {status?.preset && <MessageBubble message={status.preset} context={currentContext} />}
           </div>
         </OverlayScrollbarsComponent>

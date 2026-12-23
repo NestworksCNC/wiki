@@ -33,6 +33,7 @@ export default {
   supportChatUseful: 'Helpful',
   supportChatUseless: 'Not helpful',
   supportChatConnecting: 'Connecting…',
+  supportChatAwaitingReply: 'Waiting for a reply…',
   supportChatGenerating: 'Generating a reply…',
   supportChatHuman: 'Human support',
   supportChatAgent: 'Support agent',

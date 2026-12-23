@@ -18,12 +18,12 @@ export function Reply({ children, manual }: { children: ReactNode; manual?: bool
   );
 }
 
-export function GeneratingReply() {
+export function ReplyProgress({ generating }: { generating: boolean }) {
   const { messages: m } = useIntlMessages();
   return (
     <Reply>
       <div className={styles.bubble} role="status">
-        <LoadingOutlined /> {m.supportChatGenerating}
+        <LoadingOutlined /> {generating ? m.supportChatGenerating : m.supportChatAwaitingReply}
       </div>
     </Reply>
   );
