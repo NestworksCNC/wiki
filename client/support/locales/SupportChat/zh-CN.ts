@@ -31,6 +31,7 @@ export default {
   supportChatUseful: '有用',
   supportChatUseless: '无用',
   supportChatConnecting: '正在连接…',
+  supportChatAwaitingReply: '正在等待回复…',
   supportChatGenerating: '正在生成回答…',
   supportChatHuman: '人工服务',
   supportChatAgent: '人工客服',

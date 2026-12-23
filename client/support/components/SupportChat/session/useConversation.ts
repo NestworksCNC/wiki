@@ -17,6 +17,9 @@ import { watchConversation, type Snapshot } from './conversationSync';
 import { readServiceHistory, recordServiceState, saveServiceHistory } from './serviceHistory';
 
 type Action = 'handoff' | 'continue' | 'cancel';
+// 对齐客服服务的 AI 回复时限，只限制本地等待提示，不中断会话。
+const FIRST_REPLY_WAIT_MS = 120_000;
+
 interface Draft {
   text: string;
   pending?: Outgoing;
@@ -51,6 +54,7 @@ export function useConversation(
   const [suggestions, setSuggestions] = useState<{ language: string; data: Suggestions }>();
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [waitingForFirstReply, setWaitingForFirstReply] = useState(false);
   const [error, setError] = useState('');
   const [uploads, setUploads] = useState<Upload[]>([]);
   // 只在当前会话保留小封面。回看历史时不为生成缩略图下载整个视频。
@@ -112,11 +116,24 @@ export function useConversation(
   }, [id, serviceHistory]);
 
   useEffect(() => {
+    if (!waitingForFirstReply) return;
+    const timer = setTimeout(() => setWaitingForFirstReply(false), FIRST_REPLY_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [waitingForFirstReply]);
+
+  useEffect(() => {
     if (!active || !access.token || authIssue) return;
     const connection = watchConversation(
       access,
       (next) => {
         setSnapshot(next);
+        setWaitingForFirstReply(
+          (waiting) =>
+            waiting &&
+            !next.generating &&
+            next.support_state.mode === 'ai' &&
+            next.messages.every((message) => message.message_type === 0),
+        );
         const previousSeq = seenSeq.current;
         seenSeq.current = next.next_after_seq;
         setServiceHistory((history) => recordServiceState(history, next, previousSeq));
@@ -255,6 +272,9 @@ export function useConversation(
         if (signal.aborted) return;
         save({ text: draft.text, pending: body });
       }
+      // 首条提问创建会话后才能订阅 SSE，订阅前发出的 chat.generating 不会重放。
+      const firstQuestion = snapshot?.next_after_seq === 0 && mode === 'ai' && !!body.content;
+      if (firstQuestion) setWaitingForFirstReply(true);
       try {
         const ack = await chatJson<Pick<Message, 'id' | 'message_seq'>>(
           'messages',
@@ -269,6 +289,7 @@ export function useConversation(
         setUploads([]);
       } catch (e) {
         if (signal.aborted) return;
+        if (firstQuestion) setWaitingForFirstReply(false);
         if (
           e instanceof ChatError &&
           (e.status === 409 ||
@@ -378,6 +399,7 @@ export function useConversation(
     ready,
     idle,
     busy,
+    waitingForFirstReply,
     error,
     offline,
     uploads,
