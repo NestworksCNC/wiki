@@ -32,6 +32,24 @@ export function useChatOwner() {
   return useSyncExternalStore(subscribeOwner, chatOwner, () => '');
 }
 
+// 只接续未发送的文字。待确认消息绑定原会话，目标会话已有的草稿也不能覆盖。
+function moveTextDraft(fromId: string, toId: string) {
+  const source = 'supportChat.draft.' + fromId;
+  const target = 'supportChat.draft.' + toId;
+  const value = sessionStorage.getItem(source);
+  if (value === null) return true;
+  let draft;
+  try {
+    draft = JSON.parse(value);
+  } catch {
+    return false;
+  }
+  if (draft?.pending || typeof draft?.text !== 'string') return false;
+  if (sessionStorage.getItem(target) === null) sessionStorage.setItem(target, value);
+  sessionStorage.removeItem(source);
+  return true;
+}
+
 function current(storage: Storage, key: string): Session | undefined {
   const raw = storage.getItem(key);
   if (!raw) return;
@@ -140,6 +158,7 @@ export async function switchChatLanguage(change: LanguageSwitch) {
 // 仅保存客服自己的访客凭证。多标签页同时首次打开或换会话时，以锁内的最新记录为准。
 export function useSession(scope: string, open: boolean) {
   const key = prefix + scope;
+  const initialId = 'initial.' + scope;
   const [session, setSession] = useState<Session>();
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,7 +168,12 @@ export function useSession(scope: string, open: boolean) {
       setBusy(true);
       setFailed(false);
       try {
+        // 访客凭证失效后，重新连接及失败重试期间继续使用当前身份的临时草稿。
+        if (action === 'expired' && previous && moveTextDraft(previous.id, initialId)) {
+          setSession(undefined);
+        }
         const result = await updateSession(scope, action, previous);
+        if (action !== 'switch' && result) moveTextDraft(initialId, result.id);
         setSession(result);
       } catch {
         setFailed(true);
@@ -157,7 +181,7 @@ export function useSession(scope: string, open: boolean) {
         setBusy(false);
       }
     },
-    [scope],
+    [scope, initialId],
   );
 
   useEffect(() => {
@@ -188,5 +212,5 @@ export function useSession(scope: string, open: boolean) {
     }
     if (open && !session && !busy && !failed) void connect();
   }, [open, session, busy, failed, connect]);
-  return { session, connect, failed, busy };
+  return { session, connect, failed, busy, localId: session?.id ?? initialId };
 }

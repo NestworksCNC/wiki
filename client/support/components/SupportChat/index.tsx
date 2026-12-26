@@ -5,7 +5,6 @@ import { DialogCloseSVG, PlusOutlinedSVG, SupportChatSVG } from '@/icons/generat
 import type { Category } from '@/services/supportChat';
 import type { AuthResult } from '@/services/auth';
 import { getStoredAuthUserId, isLoggedIn, saveAuthSession } from '@/utils/authSession';
-import { LoadingOutlined } from '@ant-design/icons';
 import { App, Tooltip } from 'antd';
 import {
   OverlayScrollbarsComponent,
@@ -113,6 +112,7 @@ export default function SupportChat() {
 function Widget({ scope, access, initiallyOpen }: { scope: string; access: Access; initiallyOpen: boolean }) {
   const { messages: m } = useIntlMessages();
   const [open, setOpen] = useState(initiallyOpen || !!access.resume);
+  const [focusedInput, setFocusedInput] = useState<HTMLTextAreaElement | null>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const connection = useSession(scope, open);
@@ -122,7 +122,22 @@ function Widget({ scope, access, initiallyOpen }: { scope: string; access: Acces
     launcher.current?.focus({ preventScroll: true });
   };
   return (
-    <div className={styles.widget}>
+    <div
+      className={styles.widget}
+      onFocus={({ target }) => {
+        if (!(target instanceof HTMLTextAreaElement)) return;
+        // 首次连接成功会重新挂载面板，仅在草稿内容相同时接续原来的光标和选区。
+        if (focusedInput && focusedInput !== target && focusedInput.value === target.value) {
+          target.setSelectionRange(
+            focusedInput.selectionStart,
+            focusedInput.selectionEnd,
+            focusedInput.selectionDirection,
+          );
+        }
+        setFocusedInput(target);
+      }}
+      onBlur={() => setFocusedInput(null)}
+    >
       <button
         type="button"
         className={styles.launcher}
@@ -137,6 +152,7 @@ function Widget({ scope, access, initiallyOpen }: { scope: string; access: Acces
       <Panel
         key={connection.session?.id}
         panelId={panelId}
+        focusInput={!!focusedInput}
         open={open}
         close={close}
         connection={connection}
@@ -148,17 +164,18 @@ function Widget({ scope, access, initiallyOpen }: { scope: string; access: Acces
 
 interface PanelProps {
   panelId: string;
+  focusInput: boolean;
   open: boolean;
   close: () => void;
   connection: ReturnType<typeof useSession>;
   access: Access;
 }
-function Panel({ panelId, open, close, connection, access }: PanelProps) {
+function Panel({ panelId, focusInput, open, close, connection, access }: PanelProps) {
   const { messages: m } = useIntlMessages();
   const { session, connect, failed } = connection;
   const chat = useConversation(
     session?.token ?? '',
-    session?.id ?? '',
+    connection.localId,
     open && !connection.busy && !failed,
     () => connect('expired', session),
     access.userId,
@@ -194,7 +211,8 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
   const needsFirstMessage = !!access.userId && !snapshot?.conversation.id && !chat.authIssue;
   const categories = suggestions?.categories ?? [];
   const canAsk = idle && mode === 'ai' && !uploads.length;
-  const editable = !!session && !draft.pending && !busy && !connection.busy && !failed;
+  const canEditText = !draft.pending && !busy;
+  const canEditAttachments = canEditText && !!session && !connection.busy && !failed;
 
   // 仅用户主动点击人工客服才能弹登录。过期时恢复原会话，不重放取消或继续排队。
   function requestHuman() {
@@ -377,7 +395,7 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
             className={styles.iconButton}
             aria-label={m.supportChatClose}
             onClick={close}
-            autoFocus
+            autoFocus={!focusInput}
           >
             <DialogCloseSVG width={16} height={16} aria-hidden />
           </button>
@@ -396,34 +414,41 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
             },
           }}
         >
-          <div className={styles.content} ref={content}>
-            <Welcome suggestions={suggestions} ask={blockContext.ask} topics={topics} />
-            {!snapshot && !error && (
-              <div className={styles.update} role="status">
-                <LoadingOutlined /> {m.supportChatConnecting}
-              </div>
-            )}
-            {showGuides(0)}
-            {showServiceHistory(0)}
-            {messages.map((message, i) => (
-              <Fragment key={message.id}>
-                <MessageBubble
-                  message={message}
-                  context={message.id === status?.currentId ? currentContext : blockContext}
-                  feedback={{
-                    id: message.id,
-                    disabled: !idle,
-                    rate: chat.rate,
-                    selected: message.feedback ?? chat.votes[message.id],
-                  }}
-                />
-                {showGuides(i + 1)}
-                {showServiceHistory(message.message_seq)}
-              </Fragment>
-            ))}
-            {showReplyProgress && <ReplyProgress generating={!!snapshot?.generating} />}
-            {status?.preset && <MessageBubble message={status.preset} context={currentContext} />}
-          </div>
+          {!snapshot && !error ? (
+            <div className={styles.connecting} role="status" aria-label={m.supportChatLoading}>
+              <img
+                src="/_assets/img/support-chat/loading.gif"
+                alt=""
+                width={77}
+                height={77}
+                draggable={false}
+              />
+            </div>
+          ) : (
+            <div className={styles.content} ref={content}>
+              <Welcome suggestions={suggestions} ask={blockContext.ask} topics={topics} />
+              {showGuides(0)}
+              {showServiceHistory(0)}
+              {messages.map((message, i) => (
+                <Fragment key={message.id}>
+                  <MessageBubble
+                    message={message}
+                    context={message.id === status?.currentId ? currentContext : blockContext}
+                    feedback={{
+                      id: message.id,
+                      disabled: !idle,
+                      rate: chat.rate,
+                      selected: message.feedback ?? chat.votes[message.id],
+                    }}
+                  />
+                  {showGuides(i + 1)}
+                  {showServiceHistory(message.message_seq)}
+                </Fragment>
+              ))}
+              {showReplyProgress && <ReplyProgress generating={!!snapshot?.generating} />}
+              {status?.preset && <MessageBubble message={status.preset} context={currentContext} />}
+            </div>
+          )}
         </OverlayScrollbarsComponent>
         <footer className={styles.composer}>
           {error && (
@@ -458,7 +483,8 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
             <div className={styles.inputRow}>
               <textarea
                 rows={1}
-                readOnly={!editable}
+                autoFocus={focusInput}
+                readOnly={!canEditText}
                 aria-label={m.supportChatPlaceholder}
                 placeholder={m.supportChatPlaceholder}
                 value={draft.pending?.content ?? draft.text}
@@ -468,7 +494,7 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
                   })
                 }
                 onPaste={(e) => {
-                  if (editable && e.clipboardData.files.length) {
+                  if (canEditAttachments && e.clipboardData.files.length) {
                     e.preventDefault();
                     chat.select(Array.from(e.clipboardData.files));
                   }
@@ -505,7 +531,7 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
                   <UploadCard
                     key={i}
                     item={item}
-                    editable={editable}
+                    editable={canEditAttachments}
                     remove={() => chat.remove(i)}
                   />
                 ))}
@@ -515,7 +541,7 @@ function Panel({ panelId, open, close, connection, access }: PanelProps) {
                   className={styles.attach}
                   aria-label={m.supportChatAttach}
                   title={m.supportChatFileLimit}
-                  disabled={!editable}
+                  disabled={!canEditAttachments}
                   onClick={() => picker.current?.click()}
                 >
                   <PlusOutlinedSVG width={16} height={16} aria-hidden />
