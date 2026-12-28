@@ -30,7 +30,7 @@ export default {
   supportChatSourceHint: '来源：{host} · 内容由 AI 汇总，细节以 Wiki 原文为准。',
   supportChatUseful: '有用',
   supportChatUseless: '无用',
-  supportChatConnecting: '正在连接…',
+  supportChatLoading: '加载中',
   supportChatAwaitingReply: '正在等待回复…',
   supportChatGenerating: '正在生成回答…',
   supportChatHuman: '人工服务',

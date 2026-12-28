@@ -32,7 +32,7 @@ export default {
   supportChatSourceHint: 'Source: {host} · AI summary. See the Wiki for details.',
   supportChatUseful: 'Helpful',
   supportChatUseless: 'Not helpful',
-  supportChatConnecting: 'Connecting…',
+  supportChatLoading: 'Loading',
   supportChatAwaitingReply: 'Waiting for a reply…',
   supportChatGenerating: 'Generating a reply…',
   supportChatHuman: 'Human support',
