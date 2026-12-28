@@ -2,7 +2,11 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SupportChatSVG } from '@/icons/generated';
 import { chatLanguage, getAppLocale } from '@/locales/appLocale';
-import { getLanguageSwitch, switchChatLanguage } from '@/components/SupportChat/session/useSession';
+import {
+  getLanguageSwitch,
+  switchChatLanguage,
+  syncPageLanguage,
+} from '@/components/SupportChat/session/useSession';
 import en from '@/locales/SupportChat/en-US';
 import zh from '@/locales/SupportChat/zh-CN';
 import styles from '@/components/SupportChat/index.less';
@@ -20,20 +24,21 @@ function Entry() {
   const reply = useRef<(ok: boolean) => void>();
   const checking = useRef(false);
 
-  // 只有跨客服语种且已经有访客凭证时才需要确认。读取凭证不会创建会话。
-  async function selectLanguage(to: string) {
+  // 只有用户从顶部菜单跨客服语种切换时才需要确认。
+  async function confirmLanguageChange(to: string) {
+    if (chatLanguage(to) === locale) return true;
     if (checking.current) return false;
     checking.current = true;
     setFailed(false);
     try {
-      const change = getLanguageSwitch(undefined, to);
+      const change = getLanguageSwitch(to);
       if (!change) return true;
       const accepted = await new Promise<boolean>(resolve => {
         reply.current = resolve;
         setConfirm(true);
       });
       if (!accepted) return false;
-      const latest = getLanguageSwitch(undefined, to);
+      const latest = getLanguageSwitch(to);
       if (!latest) return true;
       if (latest.scope !== change.scope || latest.id !== change.id) return false;
       setBusy(true);
@@ -51,12 +56,23 @@ function Entry() {
   }
 
   useEffect(() => {
+    const sync = () => syncPageLanguage().catch(() => setFailed(true));
+    let ready = sync();
+    const onPageShow = (event: PageTransitionEvent) => {
+      // 浏览器前进、后退命中页面缓存时，客服入口不会重新挂载。
+      if (event.persisted) ready = sync();
+    };
+    window.addEventListener('pageshow', onPageShow);
     window.wikiSupport = {
       async beforeLanguageChange(to) {
-        return locale === chatLanguage(to) || selectLanguage(to);
+        await ready;
+        return confirmLanguageChange(to);
       },
     };
-    return () => { delete window.wikiSupport; };
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      delete window.wikiSupport;
+    };
   }, []);
 
   useEffect(() => {
@@ -65,15 +81,10 @@ function Entry() {
     return () => clearTimeout(timer);
   }, [failed]);
 
-  async function open() {
-    // 直接访问另一语种文档时也检查已保存的客服语种。
-    if (await selectLanguage(locale)) setStarted(true);
-  }
-
   const launcher = (
     <div className={styles.widget}>
       <button type="button" className={styles.launcher} aria-label={m.supportChatOpen}
-        aria-expanded={false} onClick={open} disabled={started}>
+        aria-expanded={false} onClick={() => setStarted(true)} disabled={started}>
         <SupportChatSVG width={48} height={48} aria-hidden />
       </button>
     </div>
