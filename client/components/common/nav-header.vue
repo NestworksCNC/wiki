@@ -106,7 +106,7 @@
                       height='64'
                       :aria-label='$t(`common:header.language`)'
                       )
-                      v-icon(color='grey') mdi-web
+                      img(src='/_assets/svg/icon-language.svg', width='24', height='24', alt='', draggable='false')
                   span {{$t('common:header.language')}}
               v-list(nav)
                 template(v-for='(lc, idx) of locales')

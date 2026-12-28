@@ -187,20 +187,24 @@ export async function chatJson<T>(...args: Parameters<typeof requestChat>): Prom
   return (await requestChat(...args)).json();
 }
 
-export async function createSession(language: string, oldToken?: string, requestId?: string) {
-  // 默认频道按访客协议省略 channel_code。切换重试必须使用同一个请求号。
-  const result = await chatJson<{ session_token: string; language: string; channel_code?: string }>(
-    oldToken ? 'session/switch' : 'session',
-    oldToken ? { token: oldToken } : undefined,
-    oldToken ? { language, request_id: requestId } : { language },
+export async function createSession(
+  request: { language: string } | { token: string; requestId: string; language?: string },
+) {
+  const switching = 'requestId' in request;
+  const { language } = request;
+  // session/switch 省略 language 时沿用原会话语种，新建空白会话。
+  const result = await chatJson<{ session_token: string; language?: string; channel_code?: string }>(
+    switching ? 'session/switch' : 'session',
+    switching ? { token: request.token } : undefined,
+    switching ? { request_id: request.requestId, ...(language && { language }) } : { language },
   );
   if (
     !result.session_token ||
-    result.session_token === oldToken ||
+    (switching && result.session_token === request.token) ||
     (result.channel_code ?? 'default') !== 'default'
   )
     throw new ChatError(502);
-  return result.session_token;
+  return { token: result.session_token, language: result.language };
 }
 
 export async function getSuggestions(language: string, signal: AbortSignal) {

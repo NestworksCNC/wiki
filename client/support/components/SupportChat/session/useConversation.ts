@@ -17,8 +17,27 @@ import { watchConversation, type Snapshot } from './conversationSync';
 import { readServiceHistory, recordServiceState, saveServiceHistory } from './serviceHistory';
 
 type Action = 'handoff' | 'continue' | 'cancel';
-// 对齐客服服务的 AI 回复时限，只限制本地等待提示，不中断会话。
-const FIRST_REPLY_WAIT_MS = 120_000;
+type Receipt = Pick<Message, 'id' | 'message_seq'>;
+type ReplyWait = Receipt & { version?: number; generating?: boolean; timedOut?: boolean };
+const REPLY_WAIT_MS = 120_000;
+
+// chat.generating 只覆盖单次执行。重试间隔可能没有生成标记，也没有新增消息。
+function syncReply(wait: ReplyWait | undefined, next?: Snapshot): ReplyWait | undefined {
+  if (!wait || !next || next.next_after_seq < wait.message_seq) return wait;
+  const { mode, version } = next.support_state;
+  if (mode !== 'ai' || next.conversation.status === 'resolved') return;
+  if (wait.version !== undefined && version !== undefined && version !== wait.version) return;
+  for (let i = next.messages.length - 1; i >= 0; i--) {
+    const message = next.messages[i];
+    if (message.message_seq <= wait.message_seq) break;
+    if (message.message_type === 1 && message.reply_to_message_id === wait.id) return;
+  }
+  return {
+    ...wait,
+    version: wait.version ?? version,
+    generating: wait.generating || next.generating,
+  };
+}
 
 interface Draft {
   text: string;
@@ -50,11 +69,11 @@ export function useConversation(
   const [draft, setDraft] = useState<Draft>(() => restoreDraft(draftKey));
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [serviceHistory, setServiceHistory] = useState(() => readServiceHistory(id));
-  const seenSeq = useRef(0);
+  const latestSnapshot = useRef<Snapshot>();
   const [suggestions, setSuggestions] = useState<{ language: string; data: Suggestions }>();
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [waitingForFirstReply, setWaitingForFirstReply] = useState(false);
+  const [replyWait, setReplyWait] = useState<ReplyWait>();
   const [error, setError] = useState('');
   const [uploads, setUploads] = useState<Upload[]>([]);
   // 只在当前会话保留小封面。回看历史时不为生成缩略图下载整个视频。
@@ -115,27 +134,25 @@ export function useConversation(
     saveServiceHistory(id, serviceHistory);
   }, [id, serviceHistory]);
 
+  // 每个问题只计时一次。超时后继续同步，迟到的回复仍可清除提示。
+  const questionId = replyWait?.id;
   useEffect(() => {
-    if (!waitingForFirstReply) return;
-    const timer = setTimeout(() => setWaitingForFirstReply(false), FIRST_REPLY_WAIT_MS);
+    if (!questionId) return;
+    const timer = setTimeout(() => {
+      setReplyWait((wait) => (wait?.id === questionId ? { ...wait, timedOut: true } : wait));
+    }, REPLY_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [waitingForFirstReply]);
+  }, [questionId]);
 
   useEffect(() => {
     if (!active || !access.token || authIssue) return;
     const connection = watchConversation(
       access,
       (next) => {
+        const previousSeq = latestSnapshot.current?.next_after_seq ?? 0;
+        latestSnapshot.current = next;
         setSnapshot(next);
-        setWaitingForFirstReply(
-          (waiting) =>
-            waiting &&
-            !next.generating &&
-            next.support_state.mode === 'ai' &&
-            next.messages.every((message) => message.message_type === 0),
-        );
-        const previousSeq = seenSeq.current;
-        seenSeq.current = next.next_after_seq;
+        setReplyWait((wait) => syncReply(wait, next));
         setServiceHistory((history) => recordServiceState(history, next, previousSeq));
         if (next.support_state.mode !== 'ai') {
           setError((previous) => (previous === 'supportChatHandoffUnavailable' ? '' : previous));
@@ -203,6 +220,12 @@ export function useConversation(
   const mode = snapshot?.conversation.status === 'resolved' ? 'resolved' : state?.mode;
   const ready = !!(active && snapshot && !authIssue && !offline && !busy);
   const idle = ready && !draft.pending;
+  // 首条提问创建会话后才能订阅 SSE，发送回执到达前也保留等待提示。
+  const sendingFirst =
+    busy && mode === 'ai' && snapshot?.next_after_seq === 0 && !!draft.pending?.content;
+  const generating = !!(replyWait?.generating || snapshot?.generating);
+  const showReplyProgress =
+    !offline && !authIssue && !replyWait?.timedOut && (sendingFirst || !!replyWait || generating);
 
   async function perform(task: (signal: AbortSignal) => Promise<void>, action?: Action) {
     const signal = lifetime.current?.signal;
@@ -272,24 +295,24 @@ export function useConversation(
         if (signal.aborted) return;
         save({ text: draft.text, pending: body });
       }
-      // 首条提问创建会话后才能订阅 SSE，订阅前发出的 chat.generating 不会重放。
-      const firstQuestion = snapshot?.next_after_seq === 0 && mode === 'ai' && !!body.content;
-      if (firstQuestion) setWaitingForFirstReply(true);
       try {
-        const ack = await chatJson<Pick<Message, 'id' | 'message_seq'>>(
-          'messages',
-          access,
-          body,
-          signal,
-        );
+        const ack = await chatJson<Receipt>('messages', access, body, signal);
         if (!ack.id || !Number.isSafeInteger(ack.message_seq) || ack.message_seq < 1)
           throw new ChatError(502);
         if (signal.aborted) return;
+        if (body.content && (mode === 'ai' || mode === 'resolved')) {
+          // 人工结束后再次提问会重新进入 AI。回复也可能比发送回执先同步到本地。
+          const question = {
+            id: ack.id,
+            message_seq: ack.message_seq,
+            version: mode === 'ai' ? state?.version : undefined,
+          };
+          setReplyWait(syncReply(question, latestSnapshot.current));
+        }
         save({ text: body.content === draft.text.trim() ? '' : draft.text });
         setUploads([]);
       } catch (e) {
         if (signal.aborted) return;
-        if (firstQuestion) setWaitingForFirstReply(false);
         if (
           e instanceof ChatError &&
           (e.status === 409 ||
@@ -399,8 +422,9 @@ export function useConversation(
     ready,
     idle,
     busy,
-    waitingForFirstReply,
-    error,
+    showReplyProgress,
+    generating,
+    error: error || (replyWait?.timedOut && idle ? 'supportChatReplyTimeout' : ''),
     offline,
     uploads,
     videoPosters: videoPosters.current,
