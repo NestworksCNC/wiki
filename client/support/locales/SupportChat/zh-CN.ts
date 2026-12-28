@@ -33,6 +33,7 @@ export default {
   supportChatLoading: '加载中',
   supportChatAwaitingReply: '正在等待回复…',
   supportChatGenerating: '正在生成回答…',
+  supportChatReplyTimeout: '等待 AI 回复超时，请稍后重试。',
   supportChatHuman: '人工服务',
   supportChatAgent: '人工客服',
   supportChatHandoffAction: '转人工',

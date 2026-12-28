@@ -8,7 +8,7 @@ interface Session {
   token: string;
   id: string;
   language?: string;
-  switching?: { language: string; requestId: string };
+  switching?: { language?: string; requestId: string };
 }
 const prefix = 'wiki.support.default.';
 
@@ -97,15 +97,24 @@ async function updateSession(
     if (stored && (action === 'switch' || action === 'language') && !stored.switching) {
       stored = {
         ...stored,
-        switching: { language: target, requestId: createRandomId() },
+        // 重试沿用原请求。手动新建不带语言，不能用重试时的页面语言补齐。
+        switching: {
+          requestId: createRandomId(),
+          ...(action === 'language' && { language: target }),
+        },
       };
       storage.setItem(key, JSON.stringify(stored));
     }
     if (stored && !stored.switching) return stored;
     try {
-      const requested = stored?.switching?.language ?? target;
-      const token = await createSession(requested, stored?.token, stored?.switching?.requestId);
-      const next = { token, id: createRandomId(), language: requested };
+      const created = await createSession(
+        stored?.switching ? { ...stored.switching, token: stored.token } : { language: target },
+      );
+      const next = {
+        token: created.token,
+        id: createRandomId(),
+        language: created.language || stored?.switching?.language || stored?.language || target,
+      };
       if (current(storage, key)?.id !== stored?.id) return current(storage, key);
       storage.setItem(key, JSON.stringify(next));
       return next;

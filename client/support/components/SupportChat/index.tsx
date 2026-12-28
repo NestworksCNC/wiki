@@ -6,10 +6,7 @@ import type { Category } from '@/services/supportChat';
 import type { AuthResult } from '@/services/auth';
 import { getStoredAuthUserId, isLoggedIn, saveAuthSession } from '@/utils/authSession';
 import { App, Tooltip } from 'antd';
-import {
-  OverlayScrollbarsComponent,
-  type OverlayScrollbarsComponentRef,
-} from 'overlayscrollbars-react';
+import { OverlayScrollbarsComponent } from 'overlayscrollbars-react';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CategoryGuide } from './guidance/CategoryGuide';
 import { QuestionNavigation } from './guidance/QuestionNavigation';
@@ -186,14 +183,14 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
   const [expanded, setExpanded] = useState(false);
   const [guides, setGuides] = useState<{ after: number; category: Category }[]>([]);
   const content = useRef<HTMLDivElement>(null);
-  const scrollArea = useRef<OverlayScrollbarsComponentRef>(null);
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const follow = useRef(true);
   const picker = useRef<HTMLInputElement>(null);
+  const pickingFile = useRef(false);
   const nav = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const messages = snapshot?.messages ?? [];
-  const showReplyProgress =
-    !chat.offline && !chat.authIssue && (snapshot?.generating || chat.waitingForFirstReply);
+  const { showReplyProgress } = chat;
   const state = snapshot?.support_state;
   const waiting = mode === 'waiting' && !!state?.version;
   const cancel = waiting && state?.can_cancel;
@@ -254,6 +251,21 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
     if (pending.action === 'handoff' && mode === 'ai') handoff('handoff');
   }, [access, chat.authIssue, handoff, idle, mode, session?.id, snapshot]);
 
+  useEffect(() => {
+    const input = picker.current;
+    if (!input) return;
+    const finish = () => {
+      pickingFile.current = false;
+    };
+    input.addEventListener('change', finish);
+    input.addEventListener('cancel', finish);
+    return () => {
+      finish();
+      input.removeEventListener('change', finish);
+      input.removeEventListener('cancel', finish);
+    };
+  }, [open]);
+
   useLayoutEffect(() => {
     if (!open) {
       setConfirm(false);
@@ -262,19 +274,20 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
       follow.current = true;
       return;
     }
-    const el = scrollArea.current?.osInstance()?.elements().viewport;
-    if (!el || !content.current) return;
+    // 重新展开时历史消息可能已经就绪，但滚动容器要等初始化完成后才能定位。
+    if (!viewport || !content.current) return;
     const scroll = () => {
       if (follow.current && (messages.length || guides.length || showReplyProgress))
-        el.scrollTop = el.scrollHeight;
+        viewport.scrollTop = viewport.scrollHeight;
     };
     scroll();
     const observer = new ResizeObserver(scroll);
     observer.observe(content.current);
-    observer.observe(el);
+    observer.observe(viewport);
     return () => observer.disconnect();
   }, [
     open,
+    viewport,
     messages.length,
     guides,
     mode,
@@ -402,12 +415,13 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
         </header>
         <OverlayScrollbarsComponent
           className={styles.scrollArea}
-          ref={scrollArea}
           options={{
             overflow: { x: 'hidden', y: 'scroll' },
             scrollbars: { autoHide: 'scroll', autoHideDelay: 800 },
           }}
           events={{
+            initialized: (instance) => setViewport(instance.elements().viewport),
+            destroyed: () => setViewport(null),
             scroll: (instance) => {
               const el = instance.elements().viewport;
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -445,7 +459,7 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
                   {showServiceHistory(message.message_seq)}
                 </Fragment>
               ))}
-              {showReplyProgress && <ReplyProgress generating={!!snapshot?.generating} />}
+              {showReplyProgress && <ReplyProgress generating={chat.generating} />}
               {status?.preset && <MessageBubble message={status.preset} context={currentContext} />}
             </div>
           )}
@@ -476,6 +490,8 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
           <div
             className={styles.field}
             onBlur={(e) => {
+              // 系统文件选择器会让页面临时失焦，空输入区也要保持展开。
+              if (!e.relatedTarget && pickingFile.current) return;
               if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false);
             }}
             onFocus={() => setExpanded(true)}
@@ -542,7 +558,12 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
                   aria-label={m.supportChatAttach}
                   title={m.supportChatFileLimit}
                   disabled={!canEditAttachments}
-                  onClick={() => picker.current?.click()}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (!picker.current) return;
+                    pickingFile.current = true;
+                    picker.current.click();
+                  }}
                 >
                   <PlusOutlinedSVG width={16} height={16} aria-hidden />
                 </button>
