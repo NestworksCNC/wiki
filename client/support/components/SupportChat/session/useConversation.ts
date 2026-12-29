@@ -11,6 +11,7 @@ import {
 } from '@/services/supportChat';
 import { createRandomId } from '@/utils/createRandomId';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { findOutgoingMessage } from '../messages/adaptMessage';
 import { isVideoAttachment, prepareUpload, selectionError } from './attachments';
 import { getVideoPoster } from './videoPoster';
 import { watchConversation, type Snapshot } from './conversationSync';
@@ -18,7 +19,7 @@ import { readServiceHistory, recordServiceState, saveServiceHistory } from './se
 
 type Action = 'handoff' | 'continue' | 'cancel';
 type Receipt = Pick<Message, 'id' | 'message_seq'>;
-type ReplyWait = Receipt & { version?: number; generating?: boolean; timedOut?: boolean };
+type ReplyWait = Receipt & { version?: number | null; generating?: boolean; timedOut?: boolean };
 const REPLY_WAIT_MS = 120_000;
 
 // chat.generating 只覆盖单次执行。重试间隔可能没有生成标记，也没有新增消息。
@@ -26,7 +27,8 @@ function syncReply(wait: ReplyWait | undefined, next?: Snapshot): ReplyWait | un
   if (!wait || !next || next.next_after_seq < wait.message_seq) return wait;
   const { mode, version } = next.support_state;
   if (mode !== 'ai' || next.conversation.status === 'resolved') return;
-  if (wait.version !== undefined && version !== undefined && version !== wait.version) return;
+  // 空会话的版本为 null，首条消息分配初始版本时仍需等待回复。
+  if (wait.version != null && version != null && version !== wait.version) return;
   for (let i = next.messages.length - 1; i >= 0; i--) {
     const message = next.messages[i];
     if (message.message_seq <= wait.message_seq) break;
@@ -42,6 +44,9 @@ function syncReply(wait: ReplyWait | undefined, next?: Snapshot): ReplyWait | un
 interface Draft {
   text: string;
   pending?: Outgoing;
+  fromSuggestion?: boolean;
+  // 重试沿用首次发送时的游标，避免把已送达但丢失回执的消息再显示一次。
+  afterSeq?: number;
 }
 function restoreDraft(key: string): Draft {
   try {
@@ -56,6 +61,16 @@ export interface Upload {
   poster?: Promise<string>;
   id?: string;
   status?: 'uploading' | 'failed';
+}
+
+type SentMessage = Receipt & { content: string; uploads: Upload[] };
+
+function isSynced(snapshot: Snapshot | undefined, receipt: Receipt) {
+  return (
+    snapshot &&
+    snapshot.next_after_seq >= receipt.message_seq &&
+    snapshot.messages.some((message) => message.id === receipt.id)
+  );
 }
 
 export function useConversation(
@@ -73,6 +88,8 @@ export function useConversation(
   const [suggestions, setSuggestions] = useState<{ language: string; data: Suggestions }>();
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 已收回执、尚未同步的消息仅参与展示。连续发送时不能用新气泡覆盖上一条。
+  const [sent, setSent] = useState<SentMessage[]>([]);
   const [replyWait, setReplyWait] = useState<ReplyWait>();
   const [error, setError] = useState('');
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -152,6 +169,7 @@ export function useConversation(
         const previousSeq = latestSnapshot.current?.next_after_seq ?? 0;
         latestSnapshot.current = next;
         setSnapshot(next);
+        setSent((items) => (items.length ? items.filter((item) => !isSynced(next, item)) : items));
         setReplyWait((wait) => syncReply(wait, next));
         setServiceHistory((history) => recordServiceState(history, next, previousSeq));
         if (next.support_state.mode !== 'ai') {
@@ -220,15 +238,36 @@ export function useConversation(
   const mode = snapshot?.conversation.status === 'resolved' ? 'resolved' : state?.mode;
   const ready = !!(active && snapshot && !authIssue && !offline && !busy);
   const idle = ready && !draft.pending;
-  const generating = !!(replyWait?.generating || snapshot?.generating);
-  // 发送回执和生成事件都可能早于消息列表。提问气泡同步后再显示回复进度。
+  const posting = busy ? draft.pending : undefined;
+  const sending = !!posting || (busy && uploads.some((item) => item.status === 'uploading'));
+  const outgoingText = posting?.content ?? draft.text.trim();
+  const echo =
+    posting && snapshot && draft.afterSeq !== undefined
+      ? findOutgoingMessage(snapshot.messages, draft.afterSeq, posting)
+      : undefined;
+  const localMessages =
+    sending && !echo && (outgoingText || uploads.length)
+      ? [...sent, { id: posting?.client_message_id ?? 'upload', content: outgoingText, uploads }]
+      : sent;
+  // 推荐问题即使与草稿同文也不消耗草稿。旧缓存没有来源标记时才按内容判断。
+  const pendingSuggestion =
+    draft.fromSuggestion ?? (!!draft.pending && draft.pending.content !== draft.text.trim());
+  const inputText =
+    pendingSuggestion && draft.text
+      ? draft.text
+      : sending
+        ? ''
+        : (draft.pending?.content ?? draft.text);
+  const generating = !!(snapshot?.generating || (!sending && replyWait?.generating));
+  // 发送期间先跟随本地气泡。回执确认后沿用原来的回复关联、重试和超时逻辑。
   const showReplyProgress =
     !offline &&
     !authIssue &&
-    !replyWait?.timedOut &&
-    (replyWait
-      ? !!snapshot?.messages.some((message) => message.id === replyWait.id)
-      : generating && !draft.pending);
+    (sending
+      ? !!outgoingText &&
+        (mode === 'ai' || mode === 'resolved') &&
+        (!echo || !!syncReply(echo, snapshot))
+      : !replyWait?.timedOut && (!!replyWait || (generating && !draft.pending)));
 
   async function perform(task: (signal: AbortSignal) => Promise<void>, action?: Action) {
     const signal = lifetime.current?.signal;
@@ -254,6 +293,7 @@ export function useConversation(
 
   function send(question?: string) {
     const content = question ?? draft.text;
+    const fromSuggestion = question !== undefined || pendingSuggestion;
     if (
       !draft.pending &&
       ((!content.trim() && !uploads.length) || Array.from(content).length > 600)
@@ -296,13 +336,32 @@ export function useConversation(
           ...(ids.length && { attachment_ids: ids }),
         };
         if (signal.aborted) return;
-        save({ text: draft.text, pending: body });
+        const afterSeq = Math.max(
+          latestSnapshot.current?.next_after_seq ?? 0,
+          sent.at(-1)?.message_seq ?? 0,
+        );
+        save({ text: draft.text, pending: body, afterSeq, fromSuggestion });
       }
       try {
         const ack = await chatJson<Receipt>('messages', access, body, signal);
         if (!ack.id || !Number.isSafeInteger(ack.message_seq) || ack.message_seq < 1)
           throw new ChatError(502);
         if (signal.aborted) return;
+        if (!isSynced(latestSnapshot.current, ack) && (body.content || uploads.length)) {
+          // 用本次已确认的附件 ID，避免把重试前捕获的失败状态带入气泡。
+          const { content, attachment_ids } = body;
+          const item: SentMessage = {
+            id: ack.id,
+            message_seq: ack.message_seq,
+            content,
+            uploads: uploads.map((file, i) => ({
+              ...file,
+              id: attachment_ids?.[i],
+              status: undefined,
+            })),
+          };
+          setSent((items) => [...items, item]);
+        }
         if (body.content && (mode === 'ai' || mode === 'resolved')) {
           // 人工结束后再次提问会重新进入 AI。回复也可能比发送回执先同步到本地。
           const question = {
@@ -312,7 +371,7 @@ export function useConversation(
           };
           setReplyWait(syncReply(question, latestSnapshot.current));
         }
-        save({ text: body.content === draft.text.trim() ? '' : draft.text });
+        save({ text: fromSuggestion ? draft.text : '' });
         setUploads([]);
       } catch (e) {
         if (signal.aborted) return;
@@ -425,6 +484,9 @@ export function useConversation(
     ready,
     idle,
     busy,
+    sending,
+    inputText,
+    localMessages,
     showReplyProgress,
     generating,
     error: error || (replyWait?.timedOut && idle ? 'supportChatReplyTimeout' : ''),

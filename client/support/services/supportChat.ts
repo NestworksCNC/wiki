@@ -7,7 +7,7 @@ export type SupportMode = 'ai' | 'waiting' | 'assigned' | 'resolved';
 export interface SupportState {
   mode: SupportMode;
   agent?: unknown;
-  version?: number;
+  version?: number | null;
   can_cancel?: boolean;
   wait_overdue?: boolean;
   next_prompt_at?: number;

@@ -80,5 +80,5 @@ export function serviceTimeline(
   ) {
     return { after, currentId: latest.message.id };
   }
-  return { after, preset: serviceMessage(type, state.version) };
+  return { after, preset: serviceMessage(type, state.version ?? undefined) };
 }

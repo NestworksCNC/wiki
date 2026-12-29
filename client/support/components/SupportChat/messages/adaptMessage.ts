@@ -1,4 +1,4 @@
-import type { Message } from '@/services/supportChat';
+import type { Message, Outgoing } from '@/services/supportChat';
 import { safeLink } from './blocks/safeLink';
 import { parseBlocks } from './blocks/schema';
 import type { BubbleMessage, MessageBody } from './types';
@@ -56,4 +56,26 @@ export function adaptMessage(message: MessageInput): BubbleMessage {
     canRate:
       blocks.length > 0 && ai && !!message.reply_to_message_id && message.feedback !== undefined,
   };
+}
+
+// state 可能先于发送回执到达，且不含 client_message_id。只在本次发送之后的新增消息中
+// 匹配临时气泡，不删除历史、也不据此确认发送成功。
+export function findOutgoingMessage(messages: Message[], after: number, body: Outgoing) {
+  const ids = body.attachment_ids ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.message_seq <= after) break;
+    const { kind, blocks } = adaptMessage(message);
+    if (kind !== 'user') continue;
+    const text = blocks.flatMap((block) => (block.type === 'text' ? [block.data.text] : []));
+    const files = blocks.flatMap((block) =>
+      block.type === 'attachment' ? [block.data.item.id] : [],
+    );
+    if (
+      text.join('') === body.content &&
+      files.length === ids.length &&
+      files.every((id) => ids.includes(id))
+    )
+      return message;
+  }
 }

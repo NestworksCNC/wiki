@@ -115,15 +115,7 @@ function LocalImage({ file }: { file: File }) {
   );
 }
 
-export function UploadCard({
-  item,
-  editable,
-  remove,
-}: {
-  item: Upload;
-  editable: boolean;
-  remove: () => void;
-}) {
+export function UploadCard({ item, remove }: { item: Upload; remove?: () => void }) {
   const { messages: m } = useIntlMessages();
   const { file, status, id } = item;
   return (
@@ -151,7 +143,7 @@ export function UploadCard({
           height={16}
         />
       ) : null}
-      {editable && (
+      {remove && (
         <button
           className={styles.fileRemove}
           aria-label={m.supportChatRemove}
