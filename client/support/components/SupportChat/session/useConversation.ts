@@ -220,12 +220,15 @@ export function useConversation(
   const mode = snapshot?.conversation.status === 'resolved' ? 'resolved' : state?.mode;
   const ready = !!(active && snapshot && !authIssue && !offline && !busy);
   const idle = ready && !draft.pending;
-  // 首条提问创建会话后才能订阅 SSE，发送回执到达前也保留等待提示。
-  const sendingFirst =
-    busy && mode === 'ai' && snapshot?.next_after_seq === 0 && !!draft.pending?.content;
   const generating = !!(replyWait?.generating || snapshot?.generating);
+  // 发送回执和生成事件都可能早于消息列表。提问气泡同步后再显示回复进度。
   const showReplyProgress =
-    !offline && !authIssue && !replyWait?.timedOut && (sendingFirst || !!replyWait || generating);
+    !offline &&
+    !authIssue &&
+    !replyWait?.timedOut &&
+    (replyWait
+      ? !!snapshot?.messages.some((message) => message.id === replyWait.id)
+      : generating && !draft.pending);
 
   async function perform(task: (signal: AbortSignal) => Promise<void>, action?: Action) {
     const signal = lifetime.current?.signal;
