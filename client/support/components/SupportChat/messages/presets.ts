@@ -10,7 +10,10 @@ export function categoryMessages({ id, label, questions }: Category, title: stri
       message_type: 0,
       blocks: [{ id: 'selection', type: 'text', data: { text: label, format: 'plain' } }],
     },
-    { message_type: 1, blocks: [{ id, type: 'question_list', data: { title, questions } }] },
+    {
+      message_type: 1,
+      blocks: [{ id, type: 'question_list', data: { title, topic: label, questions } }],
+    },
   ];
 }
 
