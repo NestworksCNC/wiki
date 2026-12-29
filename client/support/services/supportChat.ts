@@ -7,7 +7,7 @@ export type SupportMode = 'ai' | 'waiting' | 'assigned' | 'resolved';
 export interface SupportState {
   mode: SupportMode;
   agent?: unknown;
-  version?: number;
+  version?: number | null;
   can_cancel?: boolean;
   wait_overdue?: boolean;
   next_prompt_at?: number;
@@ -29,6 +29,7 @@ export interface Message {
   created_at?: number | string;
   message_seq: number;
   message_type: number;
+  system_code?: string | null;
   reply_origin?: 'ai_generated' | 'manual' | 'preset';
   agent?: unknown;
   reply_to_message_id?: string | null;

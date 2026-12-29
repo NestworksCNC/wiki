@@ -14,7 +14,7 @@ import { Topics } from './guidance/Topics';
 import { Welcome } from './guidance/Welcome';
 import styles from './index.less';
 import { UploadCard } from './messages/blocks/AttachmentCard';
-import { MessageBubble } from './messages/bubble/MessageBubble';
+import { MessageBubble, UserBubble } from './messages/bubble/MessageBubble';
 import { ReplyProgress } from './messages/bubble/Reply';
 import { serviceTimeline } from './messages/presets';
 import type { BlockContext } from './messages/types';
@@ -190,7 +190,8 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
   const nav = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const messages = snapshot?.messages ?? [];
-  const { showReplyProgress } = chat;
+  const { showReplyProgress, localMessages, sending, inputText } = chat;
+  const messageCount = messages.length + localMessages.length;
   const state = snapshot?.support_state;
   const waiting = mode === 'waiting' && !!state?.version;
   const cancel = waiting && state?.can_cancel;
@@ -277,7 +278,7 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
     // 重新展开时历史消息可能已经就绪，但滚动容器要等初始化完成后才能定位。
     if (!viewport || !content.current) return;
     const scroll = () => {
-      if (follow.current && (messages.length || guides.length || showReplyProgress))
+      if (follow.current && (messageCount || guides.length || showReplyProgress))
         viewport.scrollTop = viewport.scrollHeight;
     };
     scroll();
@@ -288,7 +289,7 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
   }, [
     open,
     viewport,
-    messages.length,
+    messageCount,
     guides,
     mode,
     showReplyProgress,
@@ -328,7 +329,7 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
       onSelect={(category) => {
         if (navigation) hideNavigation();
         follow.current = true;
-        setGuides((previous) => [...previous, { category, after: messages.length }]);
+        setGuides((previous) => [...previous, { category, after: messageCount }]);
       }}
     />
   );
@@ -459,6 +460,17 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
                   {showServiceHistory(message.message_seq)}
                 </Fragment>
               ))}
+              {localMessages.map((message, i) => (
+                <Fragment key={message.id}>
+                  <UserBubble>
+                    {message.content}
+                    {message.uploads.map((item, index) => (
+                      <UploadCard key={index} item={item} />
+                    ))}
+                  </UserBubble>
+                  {showGuides(messages.length + i + 1)}
+                </Fragment>
+              ))}
               {showReplyProgress && <ReplyProgress generating={chat.generating} />}
               {status?.preset && <MessageBubble message={status.preset} context={currentContext} />}
             </div>
@@ -503,7 +515,7 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
                 readOnly={!canEditText}
                 aria-label={m.supportChatPlaceholder}
                 placeholder={m.supportChatPlaceholder}
-                value={draft.pending?.content ?? draft.text}
+                value={inputText}
                 onChange={(e) =>
                   chat.save({
                     text: Array.from(e.target.value).slice(0, MAX_LENGTH).join(''),
@@ -528,7 +540,7 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
                 }}
               />
               <span>
-                {Array.from(draft.pending?.content ?? draft.text).length}/{MAX_LENGTH}
+                {Array.from(inputText).length}/{MAX_LENGTH}
               </span>
             </div>
             <input
@@ -541,16 +553,16 @@ function Panel({ panelId, focusInput, open, close, connection, access }: PanelPr
                 event.target.value = '';
               }}
             />
-            {(expanded || draft.text || uploads.length > 0) && (
+            {(expanded || inputText || (!sending && uploads.length > 0)) && (
               <div className={styles.files}>
-                {uploads.map((item, i) => (
-                  <UploadCard
-                    key={i}
-                    item={item}
-                    editable={canEditAttachments}
-                    remove={() => chat.remove(i)}
-                  />
-                ))}
+                {!sending &&
+                  uploads.map((item, i) => (
+                    <UploadCard
+                      key={i}
+                      item={item}
+                      remove={canEditAttachments ? () => chat.remove(i) : undefined}
+                    />
+                  ))}
 
                 <button
                   type="button"

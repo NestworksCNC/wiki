@@ -1,6 +1,6 @@
 import useIntlMessages from '@/hooks/useIntlMessages';
 import type { Message } from '@/services/supportChat';
-import { useMemo, type ComponentProps } from 'react';
+import { useMemo, type ComponentProps, type ReactNode } from 'react';
 import styles from '../../index.less';
 import { adaptMessage } from '../adaptMessage';
 import { agentSchema } from '../blocks/schema';
@@ -15,12 +15,16 @@ interface Props {
   feedback?: ComponentProps<typeof MessageFeedback>;
 }
 
+export function UserBubble({ children }: { children: ReactNode }) {
+  return <div className={styles.mine}>{children}</div>;
+}
+
 export function MessageBubble({ message, context, feedback }: Props) {
   const { messages: m } = useIntlMessages();
   const { kind, blocks, canRate } = useMemo(() => adaptMessage(message), [message]);
   const content = <BlockRenderer kind={kind} blocks={blocks} context={context} />;
   const single = blocks.length === 1 ? blocks[0].type : undefined;
-  if (kind === 'user') return <div className={styles.mine}>{content}</div>;
+  if (kind === 'user') return <UserBubble>{content}</UserBubble>;
   if (kind === 'update') {
     if (single?.startsWith('service_')) return content;
     return <div className={styles.update}>{content}</div>;

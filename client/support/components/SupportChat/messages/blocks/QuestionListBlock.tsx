@@ -7,12 +7,23 @@ import { More } from './More';
 
 type Props = BlockDataMap['question_list'] & Pick<BlockContext, 'ask'>;
 
-export function QuestionListBlock({ title, questions, ask }: Props) {
+export function QuestionListBlock({ title, topic, questions, ask }: Props) {
   const [expanded, setExpanded] = useState(false);
   const { messages: m } = useIntlMessages();
+  const [before, after] = title.split('{topic}');
   return (
     <div className={styles.guide}>
-      <h3>{title}</h3>
+      <h3>
+        {topic && after !== undefined ? (
+          <>
+            {before}
+            <span>{topic}</span>
+            {after}
+          </>
+        ) : (
+          title
+        )}
+      </h3>
       <div className={styles.guideQuestions}>
         {questions.slice(0, expanded ? undefined : 5).map((q, i) => (
           <button key={q.id} type="button" disabled={!ask} onClick={() => ask?.(q.text)}>

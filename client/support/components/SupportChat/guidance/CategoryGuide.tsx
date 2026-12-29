@@ -12,7 +12,7 @@ export function CategoryGuide({
   context: BlockContext;
 }) {
   const { messages: m } = useIntlMessages();
-  const messages = categoryMessages(category, m.supportChatPick.replace('{topic}', category.label));
+  const messages = categoryMessages(category, m.supportChatPick);
   return (
     <div>
       {messages.map((message) => (

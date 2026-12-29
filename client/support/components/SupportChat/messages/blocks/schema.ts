@@ -44,6 +44,7 @@ export const blockSchema = z.discriminatedUnion('type', [
     'question_list',
     z.object({
       title: nonBlank,
+      topic: nonBlank.optional().catch(undefined),
       questions: z
         .array(question)
         .min(1)

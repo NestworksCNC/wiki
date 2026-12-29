@@ -1,3 +1,4 @@
+import wavingHand from '@/assets/supportChat/waving-hand.png';
 import useIntlMessages from '@/hooks/useIntlMessages';
 import { ChevronRightOutlinedSVG } from '@/icons/generated';
 import type { Suggestions } from '@/services/supportChat';
@@ -16,12 +17,10 @@ export function Welcome({ suggestions, ask, topics }: Props) {
     <>
       <div>
         <h3>
-          <span aria-hidden>👋</span>
+          <img src={wavingHand} alt="" width={16} />
           {m.supportChatGreeting}
         </h3>
-        <p>
-          {suggestions?.recommended_questions.length ? m.supportChatHint : m.supportChatAskHint}
-        </p>
+        <p>{m.supportChatHint}</p>
       </div>
       {!!suggestions?.recommended_questions.length && (
         <div className={styles.questions}>

@@ -35,9 +35,10 @@ export function recordServiceState(
   const { messages, support_state: state, next_after_seq: end } = snapshot;
   const mode = snapshot.conversation.status === 'resolved' ? 'resolved' : state.mode;
   if (mode !== 'assigned' && mode !== 'resolved') return history;
+  const version = state.version ?? undefined;
   const last = history[history.length - 1];
   const type = mode === 'assigned' ? 'service_connected' : 'service_ended';
-  if (last?.type === type && last.version === state.version) return history;
+  if (last?.type === type && last.version === version) return history;
 
   // 恢复会话时，首次看到的快照可能已包含多条人工回复。只回溯本轮，不跨越 AI 回复。
   let beforeReply = end;
@@ -56,9 +57,9 @@ export function recordServiceState(
     next.push({
       type: 'service_connected',
       after: beforeReply,
-      version: mode === 'assigned' ? state.version : undefined,
+      version: mode === 'assigned' ? version : undefined,
     });
   }
-  if (mode === 'resolved') next.push({ type, after: end, version: state.version });
+  if (mode === 'resolved') next.push({ type, after: end, version });
   return next;
 }
