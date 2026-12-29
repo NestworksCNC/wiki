@@ -29,6 +29,7 @@ export interface Message {
   created_at?: number | string;
   message_seq: number;
   message_type: number;
+  system_code?: string | null;
   reply_origin?: 'ai_generated' | 'manual' | 'preset';
   agent?: unknown;
   reply_to_message_id?: string | null;

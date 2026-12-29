@@ -32,7 +32,10 @@ function syncReply(wait: ReplyWait | undefined, next?: Snapshot): ReplyWait | un
   for (let i = next.messages.length - 1; i >= 0; i--) {
     const message = next.messages[i];
     if (message.message_seq <= wait.message_seq) break;
-    if (message.message_type === 1 && message.reply_to_message_id === wait.id) return;
+    if (message.reply_to_message_id !== wait.id) continue;
+    // 只有当前提问的回复或最终失败才结束等待，其他通知仍按原样展示。
+    if (message.message_type === 1) return;
+    if (message.message_type === 2 && message.system_code === 'ai_reply_failed') return;
   }
   return {
     ...wait,
