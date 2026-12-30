@@ -1,0 +1,33 @@
+.emailInputWrapper {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  max-width: 100%;
+}
+
+.emailInputInnerBtn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: calc(var(--login-input-height) - 8px);
+  min-width: clamp(52px, 6vw, 64px);
+  padding: 0 clamp(8px, 1vw, 12px);
+  font-size: clamp(12px, 1.3vw, 14px);
+  color: #017b44;
+  background: transparent;
+  border: none;
+  border-radius: var(--login-small-radius);
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    color: #015a33;
+    background: rgba(1, 123, 68, 0.08);
+  }
+
+  &:disabled {
+    color: #9ca3af;
+    cursor: not-allowed;
+  }
+}

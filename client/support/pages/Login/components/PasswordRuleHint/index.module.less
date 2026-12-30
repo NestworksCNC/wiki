@@ -1,0 +1,72 @@
+.trigger {
+  display: block;
+  width: 100%;
+}
+
+.overlay {
+  max-width: min(360px, calc(100vw - 80px));
+
+  :global(.ant-tooltip-container) {
+    width: 360px;
+    max-width: min(360px, calc(100vw - 80px));
+    padding: 6px 8px;
+    border-radius: 8px;
+    /* token: 弹窗阴影 */
+    box-shadow: 0 0 10px 0 rgba(0, 0, 0, 0.1);
+  }
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+}
+
+.icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.iconSvg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.idleDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+}
+
+.idle {
+  color: #b5b5b5; /* token: 文字/三级文字 */
+}
+
+.fail {
+  color: #f53f3f;
+}
+
+.pass {
+  color: #21a658;
+}

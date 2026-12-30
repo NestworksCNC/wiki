@@ -1,0 +1,62 @@
+.passwordWrapper {
+  position: relative;
+  overflow: visible;
+}
+
+.passwordWrapperHint {
+  z-index: 2;
+  overflow: visible;
+}
+
+.passwordInputAntd {
+  width: 100%;
+  max-width: 100%;
+  height: var(--login-input-height);
+  min-height: var(--login-input-height);
+  padding: 0 12px;
+  font-size: 14px;
+  color: var(--login-color-text);
+  border: 1px solid transparent;
+  border-radius: var(--login-control-radius);
+  box-sizing: border-box;
+  background-color: #f7f7f7;
+
+  :global(.ant-input) {
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    font-size: 14px;
+    line-height: var(--login-input-height);
+    color: var(--login-color-text);
+    background: transparent !important;
+    border: none;
+    border-radius: 0;
+
+    &::placeholder {
+      color: var(--login-color-placeholder);
+    }
+  }
+
+  :global(.ant-input-suffix) {
+    margin-inline-start: 8px;
+    color: rgba(0, 0, 0, 0.45);
+  }
+
+  &:focus-within {
+    border-color: var(--login-color-primary);
+    box-shadow: none;
+  }
+}
+
+.passwordInputAntd.inputError {
+  border-color: #ff4d4f;
+
+  &:focus-within {
+    border-color: #ff4d4f;
+    box-shadow: none;
+  }
+}
+
+.passwordInputAntd.inputErrorFill {
+  background-color: #fff5f5;
+}

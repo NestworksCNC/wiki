@@ -1,3 +1,4 @@
+const SupportPlugin = require('./support')
 const webpack = require('webpack')
 const path = require('path')
 const fs = require('fs-extra')
@@ -207,7 +208,9 @@ module.exports = {
       filename: 'css/bundle.[hash].css',
       chunkFilename: 'css/[name].[chunkhash].css'
     }),
+    new SupportPlugin(),
     new HtmlWebpackPlugin({
+      cache: false,
       template: 'dev/templates/master.pug',
       filename: '../server/views/master.pug',
       hash: false,
@@ -215,6 +218,7 @@ module.exports = {
       excludeChunks: ['setup', 'legacy']
     }),
     new HtmlWebpackPlugin({
+      cache: false,
       template: 'dev/templates/legacy.pug',
       filename: '../server/views/legacy/master.pug',
       hash: false,
@@ -222,6 +226,7 @@ module.exports = {
       excludeChunks: ['setup', 'app']
     }),
     new HtmlWebpackPlugin({
+      cache: false,
       template: 'dev/templates/setup.pug',
       filename: '../server/views/setup.pug',
       hash: false,

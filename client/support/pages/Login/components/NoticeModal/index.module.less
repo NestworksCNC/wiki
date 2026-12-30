@@ -1,0 +1,96 @@
+.noticeModal {
+  :global(.ant-modal) {
+    width: 431px !important;
+  }
+
+  :global(.ant-modal-content) {
+    width: 431px;
+    height: 208px;
+    padding: 25px 26px 20px 26px;
+    border-radius: clamp(12px, 2.8vmin, 25px);
+    opacity: 1;
+    background: #ffffff;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+    box-sizing: border-box;
+  }
+
+  :global(.ant-modal-header) {
+    padding: 0;
+    margin-bottom: 27px;
+    border-bottom: none;
+  }
+
+  :global(.ant-modal-title) {
+    font-size: 18px;
+    font-weight: bold;
+    color: #3d3d3d;
+  }
+
+  :global(.ant-modal-body) {
+    padding: 0;
+  }
+}
+
+.noticeContent {
+  font-size: 16px;
+  font-weight: normal;
+  line-height: 22px;
+  color: #374151;
+}
+
+.noticeLink {
+  color: #017b44;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+
+  &:hover {
+    color: #015a33;
+  }
+
+  &:focus,
+  &:focus-visible,
+  &:active {
+    outline: none;
+  }
+}
+
+.noticeFooter {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.noticeAgreeBtn {
+  width: 158px;
+  height: 32px;
+  padding: 0;
+  font-size: 14px;
+  color: #ffffff;
+  background: #0a0a0a;
+  border: none;
+  border-radius: clamp(8px, 1.35vmin, 12px);
+  cursor: pointer;
+  box-sizing: border-box;
+
+  &:hover {
+    background: #333;
+  }
+}
+
+.noticeCancelBtn {
+  width: 158px;
+  height: 32px;
+  padding: 0;
+  font-size: 14px;
+  color: #2f2f2f;
+  background: #fff;
+  border: 1px solid #2f2f2f;
+  border-radius: clamp(8px, 1.35vmin, 12px);
+  box-sizing: border-box;
+  cursor: pointer;
+
+  &:hover {
+    background: #f5f5f5;
+  }
+}

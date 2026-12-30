@@ -392,7 +392,7 @@ router.get(['/s', '/s/*'], async (req, res, next) => {
  */
 router.get(['/t', '/t/*'], (req, res, next) => {
   _.set(res.locals, 'pageMeta.title', 'Tags')
-  res.render('tags')
+  res.render('tags', { showSupportChat: true })
 })
 
 /**
@@ -515,6 +515,7 @@ router.get('/*', async (req, res, next) => {
 
           // -> Render legacy view
           res.render('legacy/page', {
+            showSupportChat: true,
             page,
             sidebar,
             injectCode,
@@ -550,6 +551,7 @@ router.get('/*', async (req, res, next) => {
 
           // -> Render view
           res.render('page', {
+            showSupportChat: true,
             page,
             sidebar,
             injectCode,

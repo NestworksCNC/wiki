@@ -151,3 +151,14 @@ dataPath: ./data
 # file uploads.
 
 bodyParserLimit: 5mb
+
+# Wiki customer support uses the same community services as Academy.
+# Optional environment variables (origins only, without a path):
+# WIKI_COMMUNITY_ORIGIN  Community site for agreements and password reset
+# WIKI_SUPPORT_ORIGIN    Gateway serving /api/chat/ and /storage/support/
+# WIKI_AUTH_ORIGIN       Gateway serving /api/auth/
+# WIKI_TURNSTILE_SITE_KEY  Public site key registered for the Wiki hostname
+# WIKI_COMMUNITY_FEATURES  public (Google) or full (Google and Facebook)
+# Set the OAuth frontend callback to <Wiki origin>/auth/callback.
+# Production gateways default to WIKI_COMMUNITY_ORIGIN (https://www.worksbase.com).
+# In development the two gateways default to the Academy dev proxy on 127.0.0.1:8003.

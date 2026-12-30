@@ -1,0 +1,40 @@
+@import '../../styles/variables.less';
+
+.closeBtn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: @modal-close-size;
+  height: @modal-close-size;
+  padding: 0;
+  border: none;
+  border-radius: @modal-close-radius;
+  background: transparent;
+  color: @main-modal-close-color;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background: @modal-close-hover-bg;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  &:focus-visible {
+    outline: 2px solid @main-modal-close-color;
+    outline-offset: 1px;
+    background: @modal-close-hover-bg;
+  }
+}
+
+.closeIcon {
+  display: block;
+  width: @modal-close-icon-size;
+  height: @modal-close-icon-size;
+  color: @main-modal-close-color;
+}
